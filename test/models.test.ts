@@ -1,5 +1,6 @@
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { config } from "../src/config.js";
 import { routeTier, type ModelSettings } from "../src/services/model-settings.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
@@ -34,6 +35,27 @@ const sse = (text: string, model: string) =>
     .join("");
 
 describe("model settings", () => {
+  it("records a terminal configuration error for chat and workflow runs without a model key", async () => {
+    const api = client(ctx.app, await signup(ctx.app));
+    const prev = { MODEL_PROVIDER: config.MODEL_PROVIDER, ANTHROPIC_API_KEY: config.ANTHROPIC_API_KEY };
+    Object.assign(config, { MODEL_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "" });
+    try {
+      const chat = await api.post("/v1/threads", { text: "Summarize the request." });
+      const worker = await api.post("/v1/workers", { from: "blank", nodes: [
+        { id: "t", kind: "trigger", title: "Start", x: 0, y: 0 },
+        { id: "a", kind: "agent", title: "Summarize", x: 0, y: 140 },
+      ], edges: [{ id: "ta", source: "t", target: "a" }] });
+      const workflow = await api.post(`/v1/workers/${worker.body.id}/runs`, { test: true });
+      await ctx.runner.drain();
+      for (const id of [chat.body.run.id, workflow.body.id]) {
+        const { body } = await api.get(`/v1/runs/${id}`);
+        expect(body).toMatchObject({ status: "failed", error: expect.stringContaining("ANTHROPIC_API_KEY") });
+      }
+    } finally {
+      Object.assign(config, prev);
+    }
+  });
+
   it("routes tiers by the workspace's choices", () => {
     const base: ModelSettings = { routing: "balanced", fast: true, precise: true, webBrowsing: true, fallback: true, apiKey: null };
     expect(routeTier("act", base)).toBe("act");

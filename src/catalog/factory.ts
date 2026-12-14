@@ -238,7 +238,7 @@ export function compileThread(thread: Thread, name: string, owner: string, sched
     edges.push({ id: `${last}-${ap}`, source: last, target: ap });
     last = ap;
   }
-  const end = push({ kind: "end", title: "Save result" });
+  const end = push({ kind: "end", title: "Save result", config: { outcome: "{{ last_text }}" } });
   edges.push({ id: `${last}-${end}`, source: last, target: end, label: hasApproval ? "approved" : undefined });
   const apps = Array.from(new Set(tools.map((t) => t.appId!)));
   return base(

@@ -1,5 +1,7 @@
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { db } from "../src/db/client.js";
+import { connections } from "../src/db/schema.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
 let ctx: Ctx;
@@ -24,6 +26,22 @@ beforeEach(() => {
 const json = { headers: { "content-type": "application/json" } };
 
 describe("API-key connectors", () => {
+  it("rejects provider retests for built-in apps before changing connection status", async () => {
+    const s = await signup(ctx.app);
+    const api = client(ctx.app, s);
+    const list = async () => (await api.get("/v1/connections")).body.data;
+    const before = await list();
+    for (const appId of ["web", "sandbox"]) {
+      const res = await api.post(`/v1/connections/${appId}/test`);
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toContain("Built-in apps");
+    }
+    expect(await list()).toEqual(before);
+    await db.insert(connections).values({ id: "legacy-" + s.workspaceId, workspaceId: s.workspaceId, appId: "gmail", connectedByName: "Owner" });
+    const external = await api.post("/v1/connections/gmail/test");
+    expect(external.body).toMatchObject({ ok: false, detail: "Reconnect with provider credentials.", connection: { status: "error" } });
+  });
+
   it("verifies credentials, stores them encrypted and reports the account", async () => {
     mock.get("https://kesar.myshopify.com").intercept({ path: "/admin/api/2025-10/shop.json", method: "GET", headers: { "x-shopify-access-token": "shpat_good" } }).reply(200, { shop: { name: "Kesar Foods" } }, json);
     const s = await signup(ctx.app);

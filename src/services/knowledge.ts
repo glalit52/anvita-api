@@ -31,6 +31,7 @@ export function chunkText(text: string, maxChars = 2400, overlap = 200): string[
 export async function ingestDocument(input: { workspaceId: string; kbId: string; title: string; content: string; mime?: string; url?: string | null; sourceId?: string | null; source?: { appId: string; label: string } }) {
   const parts = chunkText(input.content);
   const docId = newId("doc");
+  const needsEmbedding = parts.length > 0 && await vectorsReady();
   await db.transaction(async (tx) => {
     let sourceId = input.sourceId ?? null;
     if (input.source) {
@@ -40,8 +41,8 @@ export async function ingestDocument(input: { workspaceId: string; kbId: string;
     await tx.insert(kbDocuments).values({ id: docId, kbId: input.kbId, workspaceId: input.workspaceId, title: input.title, mime: input.mime ?? "text/plain", url: input.url ?? null, sourceId, bytes: Buffer.byteLength(input.content), chunks: parts.length });
     if (parts.length) await tx.insert(kbChunks).values(parts.map((content, seq) => ({ id: newId("chk"), documentId: docId, kbId: input.kbId, workspaceId: input.workspaceId, seq, content })));
     await tx.update(knowledgeBases).set({ updatedAt: new Date() }).where(eq(knowledgeBases.id, input.kbId));
+    if (needsEmbedding) await enqueue("kb.embed", { documentId: docId }, { maxAttempts: 5 }, tx);
   });
-  if (parts.length && (await vectorsReady())) await enqueue("kb.embed", { documentId: docId }, { maxAttempts: 5 });
   return { id: docId, chunks: parts.length };
 }
 

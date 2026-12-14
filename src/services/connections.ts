@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { assertLimit } from "./plans.js";
-import { appById } from "../catalog/index.js";
+import { appById, SYSTEM_APPS } from "../catalog/index.js";
 import { connectorFor, parseCredentials, testConnection, type Credentials } from "../connectors/index.js";
 import { ConnectorError } from "../connectors/types.js";
 import { db } from "../db/client.js";
@@ -95,6 +95,7 @@ export async function saveConnection(input: SaveInput) {
 }
 
 export async function retestConnection(workspaceId: string, appId: string) {
+  if (SYSTEM_APPS.has(appId)) throw badRequest("Built-in apps do not use provider credentials to test.");
   const [row] = await db.select().from(connections).where(and(eq(connections.workspaceId, workspaceId), eq(connections.appId, appId)));
   if (!row) return null;
   const creds = parseCredentials(row.credentialsEnc);

@@ -1,6 +1,10 @@
+import { compileThread } from "../src/catalog/factory.js";
+import type { Thread } from "../src/contracts/web.js";
+import * as connectors from "../src/connectors/index.js";
+import * as model from "../src/runtime/model.js";
 import { connectFixture } from "./provider-fixture.js";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { workspaceRegistry } from "../src/runtime/tools/registry.js";
 import { evaluate, render, test as testExpr } from "../src/workflow/expr.js";
 import { WORKFLOW_TEMPLATES } from "../src/workflow/templates.js";
@@ -44,6 +48,48 @@ describe("expressions", () => {
 });
 
 describe("workflow engine", () => {
+  it.each([false, true])("retains one summary of both compiled reads (approval %s)", async (approval) => {
+    const session = await signup(ctx.app);
+    const api = client(ctx.app, session);
+    for (const app of ["slack", "github"]) await connectFixture(session, app);
+    const thread: Thread = {
+      id: "thread", title: "Weekly summary", channel: "web", updatedAt: "",
+      messages: [
+        { id: "request", time: "", author: "Owner", role: "user", blocks: [{ type: "text", text: "Summarize both reads." }] },
+        { id: "answer", time: "", author: "Sakha", role: "assistant", blocks: [
+          { type: "steps", steps: ["slack", "github"].map(appId => ({ id: appId, kind: "tool", label: appId, appId, status: "done" })) },
+          ...(approval ? [{ type: "approval" as const, approvalId: "original" }] : []),
+        ] },
+      ],
+    };
+    const graph = compileThread(thread, "Summary", "Owner", "Weekly");
+    const w = await worker(api, graph.nodes, graph.edges, { apps: graph.apps });
+    const summary = approval ? "Reviewed summary" : "Direct summary";
+    const live = vi.spyOn(connectors, "runLive").mockImplementation(async app => ({ source: app }));
+    const ask = vi.spyOn(model, "callModel").mockResolvedValue({
+      model: "scripted", stopReason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 },
+      content: [{ type: "text", text: summary, citations: null }],
+    });
+    try {
+      let result = await run(api, w.id, { query: "is:open" });
+      if (approval) {
+        expect(result.status).toBe("waiting_approval");
+        const [pending] = (await api.get("/v1/approvals?status=pending")).body.data;
+        await api.post(`/v1/approvals/${pending.id}/decision`, { decision: "approved" });
+        await ctx.runner.drain();
+        result = (await api.get(`/v1/runs/${result.id}`)).body;
+      }
+      expect(result).toMatchObject({ status: "succeeded", output: summary });
+      expect(ask).toHaveBeenCalledTimes(1);
+      const message = ask.mock.calls[0][0].messages[0].content;
+      for (const app of graph.apps) expect(message).toContain(JSON.stringify({ source: app }));
+      expect(live.mock.calls.map(([app]) => app).sort()).toEqual(["github", "slack"]);
+    } finally {
+      ask.mockRestore();
+      live.mockRestore();
+    }
+  });
+
   it("routes branches, joins paths, maps data and records a trace", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);

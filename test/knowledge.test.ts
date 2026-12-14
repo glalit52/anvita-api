@@ -1,5 +1,7 @@
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as embeddings from "../src/services/embeddings.js";
+import * as queue from "../src/jobs/queue.js";
 import { config } from "../src/config.js";
 import { EMBED_DIM, embed } from "../src/services/embeddings.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
@@ -16,6 +18,25 @@ async function upload(api: ReturnType<typeof client>, token: string, kbId: strin
 }
 
 describe("hybrid knowledge search", () => {
+  it("rolls back the imported document when embedding submission fails", async () => {
+    const s = await signup(ctx.app);
+    const api = client(ctx.app, s);
+    const kb = (await api.post("/v1/knowledge-bases", { name: "Import" })).body;
+    const path = `/v1/knowledge-bases/${kb.id}`;
+    const source = { appId: "notion", label: "Policy", content: "Imported policy." };
+    const ready = vi.spyOn(embeddings, "vectorsReady").mockResolvedValue(true);
+    const submit = vi.spyOn(queue, "enqueue").mockRejectedValueOnce(new Error("queue unavailable"));
+    try {
+      expect((await api.post(path + "/sources", source)).status).toBe(500);
+      expect((await api.get(path + "/documents")).body.data).toHaveLength(0);
+      expect((await api.post(path + "/sources", source)).status).toBe(201);
+      expect((await api.get(path + "/documents")).body.data).toHaveLength(1);
+    } finally {
+      submit.mockRestore();
+      ready.mockRestore();
+    }
+  });
+
   it("indexes documents with embeddings and finds passages keyword search misses", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
