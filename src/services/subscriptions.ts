@@ -114,7 +114,7 @@ const rzpAuth = () => `Basic ${Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.R
 const stripeAuth = () => `Bearer ${config.STRIPE_SECRET_KEY}`;
 
 async function razorpayPlanId(planId: PlanId, interval: Interval, amountPaise: number) {
-  const key = `razorpay:${planId}:${interval}:${amountPaise}`;
+  const key = `razorpay:sakha:${planId}:${interval}:${amountPaise}`;
   const [hit] = await db.select().from(providerPlans).where(eq(providerPlans.key, key));
   if (hit) return hit.providerId;
   const plan = await provider<{ id: string }>("https://api.razorpay.com/v1/plans", { auth: rzpAuth(), json: { period: interval === "year" ? "yearly" : "monthly", interval: 1, item: { name: `Sakha ${planById[planId].name} (${interval}ly)`, amount: amountPaise, currency: config.BILLING_CURRENCY.toUpperCase() } } });

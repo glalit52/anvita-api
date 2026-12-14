@@ -2,8 +2,9 @@ import { eq } from "drizzle-orm";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "../src/db/client.js";
-import { subscriptions } from "../src/db/schema.js";
+import { providerPlans, subscriptions } from "../src/db/schema.js";
 import { hmacSha256 } from "../src/lib/crypto.js";
+import { taxSplit } from "../src/services/invoices.js";
 import { billingCycle } from "../src/services/subscriptions.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
@@ -69,7 +70,7 @@ describe("plans", () => {
 
   it("subscribes through Razorpay; each charge renews the plan and issues one GST invoice", async () => {
     let subBody: any;
-    mock.get("https://api.razorpay.com").intercept({ path: "/v1/plans", method: "POST" }).reply(200, { id: "plan_growth" }, json);
+    mock.get("https://api.razorpay.com").intercept({ path: "/v1/plans", method: "POST", body: raw => JSON.parse(raw).item.name === "Sakha Growth (monthly)" }).reply(200, { id: "plan_growth" }, json);
     mock.get("https://api.razorpay.com").intercept({ path: "/v1/subscriptions", method: "POST" }).reply((o) => ((subBody = JSON.parse(String(o.body))), { statusCode: 200, data: { id: "sub_rzp1", short_url: "https://rzp.io/i/abc" }, responseOptions: json }));
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
@@ -78,7 +79,10 @@ describe("plans", () => {
     const prof = (await api.put("/v1/billing/profile", { legalName: "Acme Foods Pvt Ltd", gstin: "29abcde1234f1z5", address: "MG Road, Bengaluru" })).body;
     expect(prof).toMatchObject({ gstin: "29ABCDE1234F1Z5", stateCode: "29", country: "IN" });
 
+    const amount = Math.round(taxSplit(4999, prof).total * 100);
+    await db.insert(providerPlans).values({ key: `razorpay:growth:month:${amount}`, providerId: "plan_before_rename" });
     const r = (await api.post("/v1/billing/subscribe", { plan: "growth", interval: "month" })).body;
+    expect(subBody.plan_id).toBe("plan_growth");
     expect(r).toMatchObject({ mode: "checkout", provider: "razorpay", subscriptionId: "sub_rzp1", url: "https://rzp.io/i/abc" });
     expect(subBody.notes).toMatchObject({ workspaceId: s.workspaceId, plan: "growth", interval: "month" });
     expect(r.subscription.pendingPlan).toBe("growth");
