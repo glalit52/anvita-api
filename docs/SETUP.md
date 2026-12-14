@@ -39,6 +39,20 @@ For code execution, build the sandbox image with `docker build -t anvita-sandbox
 4. Save the successful task as a Worker, review its trigger and allowed actions, run it manually, and inspect its trace. For approval testing use a dedicated provider account and an approval policy on a write action. Reject the request and verify the provider stayed unchanged. Approve a separate authorized request and verify both the provider record and audit event.
 5. If a run stays queued, check that the worker is running against the same database. For waiting_auth, reconnect the named app. For waiting_approval, open Approvals as an authorized approver. If the UI cannot load the workspace, check /readyz, the API origin, CORS and the browser request status.
 
+## Investigate a worker run
+
+Open **Workers → select a worker → Runs**. The list refreshes about every 15 seconds and shows up to the latest 100 runs matching the selected filter. **Refresh** requests the latest results immediately. Each lookup is scoped to the selected worker ID, including when two workers have the same display name.
+
+| If the run shows | What to do |
+| --- | --- |
+| Needs approval | Open the run ID, choose **Review approvals**, and inspect the pending action in the workspace queue. An authorized approver can approve or reject it. |
+| Needs connection | Open the run ID and choose **Manage connections**. Identify the app from the trace, connect the correct account, and test the connection. |
+| Failed | Read the recorded error and step statuses. Check which external writes already completed before starting another run. |
+| Queued or running | Follow its trace and check the job runner and database if progress stops. |
+| Cancelled | Inspect the completed steps to see how far execution progressed. |
+
+**Download run summary** saves a JSON file with the worker ID, run ID, recorded version, trigger, status and step titles and statuses. Use the summary to identify the execution when handing an issue to a teammate. Detailed step output remains available in the run drawer.
+
 ## Install Slack and Microsoft Teams
 
 Use an externally reachable HTTPS API origin for inbound messages and a reachable web origin for sign-in and approval links. Configure a working model key on the backend or in the workspace before testing assistant replies.

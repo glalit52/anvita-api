@@ -1,6 +1,6 @@
 # Sakha by Anvita — Backend
 
-The API and agent runtime behind the [Anvita web app](https://github.com/glalit52/anvita-ai-workers).
+This repository contains the API and job runner for Sakha by Anvita. Start with the [Sakha product and use-case guide](docs/PRODUCT.md) for the audience, capabilities, examples and rollout requirements.
 It provides workspace authentication, SSO (Google, Microsoft,
 SAML) and SCIM provisioning, chat with a Claude-powered agent that pulls data, runs code and takes
 governed actions, AI Workers that execute their Studio workflow graph step by step (versions,
