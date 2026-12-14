@@ -69,7 +69,7 @@ export async function activatePeriod(workspaceId: string, o: { plan: PlanId; int
     const [seen] = await db.select({ id: invoices.id }).from(invoices).where(eq(invoices.providerRef, invoiceRef));
     if (seen) return before;
   }
-  if (price > 0) await issueInvoice({ workspaceId, kind: "subscription", description: `Anvita ${plan.name} plan — ${o.interval === "year" ? "annual" : "monthly"} subscription`, subtotal: price, status: o.invoiceStatus ?? "paid", providerRef: invoiceRef, periodStart: o.start ?? new Date(), periodEnd: o.end ?? addPeriod(o.start ?? new Date(), o.interval) });
+  if (price > 0) await issueInvoice({ workspaceId, kind: "subscription", description: `Sakha ${plan.name} plan — ${o.interval === "year" ? "annual" : "monthly"} subscription`, subtotal: price, status: o.invoiceStatus ?? "paid", providerRef: invoiceRef, periodStart: o.start ?? new Date(), periodEnd: o.end ?? addPeriod(o.start ?? new Date(), o.interval) });
   const start = o.start ?? new Date();
   const end = o.end ?? addPeriod(start, o.interval);
   // Switching paid subscriptions: stop the old one at the provider.
@@ -117,7 +117,7 @@ async function razorpayPlanId(planId: PlanId, interval: Interval, amountPaise: n
   const key = `razorpay:${planId}:${interval}:${amountPaise}`;
   const [hit] = await db.select().from(providerPlans).where(eq(providerPlans.key, key));
   if (hit) return hit.providerId;
-  const plan = await provider<{ id: string }>("https://api.razorpay.com/v1/plans", { auth: rzpAuth(), json: { period: interval === "year" ? "yearly" : "monthly", interval: 1, item: { name: `Anvita ${planById[planId].name} (${interval}ly)`, amount: amountPaise, currency: config.BILLING_CURRENCY.toUpperCase() } } });
+  const plan = await provider<{ id: string }>("https://api.razorpay.com/v1/plans", { auth: rzpAuth(), json: { period: interval === "year" ? "yearly" : "monthly", interval: 1, item: { name: `Sakha ${planById[planId].name} (${interval}ly)`, amount: amountPaise, currency: config.BILLING_CURRENCY.toUpperCase() } } });
   await db.insert(providerPlans).values({ key, providerId: plan.id }).onConflictDoNothing();
   return plan.id;
 }
@@ -187,7 +187,7 @@ export async function subscribe(workspaceId: string, o: { plan: PlanId; interval
       "line_items[0][price_data][currency]": config.BILLING_CURRENCY.toLowerCase(),
       "line_items[0][price_data][unit_amount]": String(amount),
       "line_items[0][price_data][recurring][interval]": o.interval,
-      "line_items[0][price_data][product_data][name]": `Anvita ${plan.name}`,
+      "line_items[0][price_data][product_data][name]": `Sakha ${plan.name}`,
     },
   });
   return { mode: "checkout" as const, provider: "stripe" as const, url: session.url };
@@ -266,7 +266,7 @@ export async function handleRazorpaySubscriptionEvent(event: string, p: RzpPaylo
 
 async function markPastDue(prov: "stripe" | "razorpay", ref: string) {
   const [s] = await db.update(subscriptions).set({ status: "past_due", updatedAt: new Date() }).where(and(eq(subscriptions.provider, prov), eq(subscriptions.providerRef, ref))).returning();
-  if (s) await notify({ workspaceId: s.workspaceId, appId: "anvita", title: "Payment for your Anvita subscription failed — update your payment method", meta: "Billing · just now", href: "/settings/billing", minRole: "admin" });
+  if (s) await notify({ workspaceId: s.workspaceId, appId: "anvita", title: "Payment for your Sakha subscription failed — update your payment method", meta: "Billing · just now", href: "/settings/billing", minRole: "admin" });
 }
 
 // ─── Daily cycle ───────────────────────────────────────────────────────────────

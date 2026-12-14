@@ -58,7 +58,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app) => {
       checks: [
         c("pii", "PII redaction in logs and audit", p.piiRedaction, p.regulated ? "Always on in regulated-data mode" : "Aadhaar, PAN, phone, card and bank numbers are masked"),
         c("approvals", "Human approval for anything sent outside", p.regulated, p.regulated ? "Every external action waits for an admin" : "Set by your policies"),
-        c("web", "Web search", !p.allowWeb || !p.regulated, p.allowWeb ? "Agents may search the web" : "Off: prompts stay inside Anvita"),
+        c("web", "Web search", !p.allowWeb || !p.regulated, p.allowWeb ? "Agents may search the web" : "Off: prompts stay inside Sakha"),
         c("mfa", "2-step verification required", p.mfa, `${withMfa} of ${members.length} members use it${p.mfa ? "" : "; require it in Settings → Security"}`),
         c("sso", "Single sign-on", !!sso?.enabled, sso?.enabled ? "SAML SSO is on" : "Not configured"),
         c("retention", "Data retention period", !!p.retentionDays, p.retentionDays ? `Conversations deleted after ${p.retentionDays} days` : "Kept until deleted"),
@@ -138,7 +138,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app) => {
     const [m] = await db.insert(memberships).values({ id: newId("mem"), workspaceId: a.workspaceId, email: req.body.email, name: req.body.name, role: req.body.role, status: "invited", inviteTokenHash: sha256(token), invitedBy: a.userId }).returning();
     const [ws] = await db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, a.workspaceId));
     const link = `${config.WEB_URL}/invite/${token}`;
-    const sent = await sendEmail({ to: req.body.email, subject: `${a.userName} invited you to ${ws?.name} on Anvita`, text: `${a.userName} invited you to join ${ws?.name} on Anvita AI as ${req.body.role}.\n\nAccept the invite: ${link}\n\nThis link expires in 14 days.` }, req.log).catch((e) => {
+    const sent = await sendEmail({ to: req.body.email, subject: `${a.userName} invited you to ${ws?.name} on Sakha`, text: `${a.userName} invited you to join ${ws?.name} on Sakha as ${req.body.role}.\n\nAccept the invite: ${link}\n\nThis link expires in 14 days.` }, req.log).catch((e) => {
       req.log.warn({ err: e }, "invite email failed");
       return false;
     });

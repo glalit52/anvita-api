@@ -60,12 +60,12 @@ export const approvalLinkRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get("/approvals/respond", { schema: { hide: true, ...q } }, async (req, reply) => {
     reply.type("text/html");
     const t = await readDecisionToken(req.query.t);
-    if (!t) return reply.status(400).send(page("Link expired", "<h2>This link has expired</h2><p>Open Anvita to review the request.</p>"));
+    if (!t) return reply.status(400).send(page("Link expired", "<h2>This link has expired</h2><p>Open Sakha to review the request.</p>"));
     const [row] = await db.select().from(approvals).where(eq(approvals.id, t.approvalId));
     if (!row) return reply.status(404).send(page("Not found", "<h2>Request not found</h2>"));
     if (row.status !== "pending") return page("Already decided", `<h2>${esc(row.title)}</h2><p>Already ${row.status}${row.decidedBy ? ` by ${esc(row.decidedBy)}` : ""}.</p>`);
     const verb = t.decision === "approved" ? "Approve" : "Reject";
-    return page(`${verb}?`, `<h2>${esc(row.title)}</h2><p>${esc(row.reason)}</p><form method="post"><input type="hidden" name="t" value="${esc(req.query.t)}"><button style="background:${t.decision === "approved" ? "#16a34a" : "#dc2626"}">${verb}</button></form><p><a href="${config.WEB_URL}/approvals?id=${row.id}">Review or edit in Anvita instead</a></p>`);
+    return page(`${verb}?`, `<h2>${esc(row.title)}</h2><p>${esc(row.reason)}</p><form method="post"><input type="hidden" name="t" value="${esc(req.query.t)}"><button style="background:${t.decision === "approved" ? "#16a34a" : "#dc2626"}">${verb}</button></form><p><a href="${config.WEB_URL}/approvals?id=${row.id}">Review or edit in Sakha instead</a></p>`);
   });
 
   app.post("/approvals/respond", { schema: { hide: true, body: z.object({ t: z.string().max(2000) }) } }, async (req, reply) => {

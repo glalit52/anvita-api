@@ -5,7 +5,7 @@ import { endpointById, endpointSecrets, endpointWorker, type Endpoint } from "./
 
 /**
  * Microsoft Teams through an Azure Bot (Bot Framework). Teams POSTs activities to the
- * endpoint's messaging URL with a Bot Framework JWT; we verify it, run the Worker (or Anvita)
+ * endpoint's messaging URL with a Bot Framework JWT; we verify it, run the Worker (or Sakha)
  * in a thread per conversation, and post the answer back to the conversation.
  */
 

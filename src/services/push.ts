@@ -8,7 +8,7 @@ import { enqueue } from "../jobs/queue.js";
 
 /**
  * Browser push (Web Push with VAPID keys). Every in-app notification is also pushed to the
- * recipient's subscribed browsers, so approvals reach people with Anvita closed.
+ * recipient's subscribed browsers, so approvals reach people with Sakha closed.
  */
 
 export const pushEnabled = () => !!(config.VAPID_PUBLIC_KEY && config.VAPID_PRIVATE_KEY);

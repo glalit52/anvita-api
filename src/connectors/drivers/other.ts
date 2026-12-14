@@ -59,6 +59,25 @@ export const otherDrivers: Record<string, Driver> = {
     const r = await call<{ total_count: number; items: { number: number; title: string; state: string; html_url: string; repository_url: string; user: { login: string }; created_at: string; pull_request?: unknown }[] }>(`https://api.github.com/search/issues?per_page=25&q=${encodeURIComponent(String(i.query))}`);
     return { total: r.total_count, items: r.items.map((x) => ({ number: x.number, title: x.title, state: x.state, url: x.html_url, repo: x.repository_url.split("/repos/")[1], author: x.user.login, created: x.created_at, is_pr: !!x.pull_request })) };
   },
+  "github.pulls.review_queue": async (input, { call }) => {
+    const owner = String(input.owner ?? "").trim();
+    const repo = String(input.repo ?? "").trim();
+    const page = Number(input.page ?? 1);
+    if (!/^[a-z0-9-]+$/i.test(owner) || !/^[a-z0-9_.-]+$/i.test(repo) || repo === "." || repo === "..") {
+      throw new Error("Provide a GitHub owner and repository name.");
+    }
+    if (!Number.isSafeInteger(page) || page < 1) throw new Error("Page must be a positive whole number.");
+    type Pull = { number: number; title: string; html_url: string; draft?: boolean; updated_at: string; requested_reviewers?: { login: string }[]; requested_teams?: { slug: string }[] };
+    const pulls = await call<Pull[]>(`https://api.github.com/repos/${owner}/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=30&page=${page}`);
+    return {
+      page,
+      pulls: pulls.map(pull => ({
+        number: pull.number, title: pull.title, url: pull.html_url, draft: !!pull.draft, updatedAt: pull.updated_at,
+        requestedReviewers: (pull.requested_reviewers ?? []).map(user => user.login),
+        requestedTeams: (pull.requested_teams ?? []).map(team => team.slug),
+      })),
+    };
+  },
   "github.issues.create": async (i, { call }) => {
     const r = await call<{ number: number; html_url: string }>(`https://api.github.com/repos/${encodeURIComponent(String(i.owner))}/${encodeURIComponent(String(i.repo))}/issues`, { body: { title: i.title, body: i.body, labels: i.labels } });
     return { number: r.number, url: r.html_url };

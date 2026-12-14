@@ -72,7 +72,7 @@ export const financeDrivers: Record<string, Driver> = {
     const lines = entries.map((e) => `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${esc(e.ledger)}</LEDGERNAME><ISDEEMEDPOSITIVE>${e.debit ? "Yes" : "No"}</ISDEEMEDPOSITIVE><AMOUNT>${(e.debit ? -1 : 1) * Math.abs(Number(e.amount))}</AMOUNT></ALLLEDGERENTRIES.LIST>`).join("");
     const doc = await tally(
       call,
-      `<HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES>${company(get)}</STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="${esc(type)}" ACTION="Create"><DATE>${esc(date)}</DATE><VOUCHERTYPENAME>${esc(type)}</VOUCHERTYPENAME>${i.number ? `<VOUCHERNUMBER>${esc(i.number)}</VOUCHERNUMBER>` : ""}${i.party ? `<PARTYLEDGERNAME>${esc(i.party)}</PARTYLEDGERNAME>` : ""}<NARRATION>${esc(i.narration ?? "Posted by Anvita")}</NARRATION>${lines}</VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY>`,
+      `<HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES>${company(get)}</STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="${esc(type)}" ACTION="Create"><DATE>${esc(date)}</DATE><VOUCHERTYPENAME>${esc(type)}</VOUCHERTYPENAME>${i.number ? `<VOUCHERNUMBER>${esc(i.number)}</VOUCHERNUMBER>` : ""}${i.party ? `<PARTYLEDGERNAME>${esc(i.party)}</PARTYLEDGERNAME>` : ""}<NARRATION>${esc(i.narration ?? "Posted by Sakha")}</NARRATION>${lines}</VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY>`,
     );
     const r = doc?.RESPONSE ?? doc?.ENVELOPE?.BODY?.DATA?.IMPORTRESULT ?? {};
     if (num(r.ERRORS) > 0 || num(r.CREATED) < 1) throw new ConnectorError(`Tally didn't create the voucher (errors: ${text(r.ERRORS) || "unknown"})`);
@@ -93,7 +93,7 @@ export const financeDrivers: Record<string, Driver> = {
       VendorRef: { value: String(i.vendor_id) },
       TxnDate: i.date ?? undefined,
       DocNumber: i.number ?? undefined,
-      PrivateNote: i.memo ?? "Posted by Anvita",
+      PrivateNote: i.memo ?? "Posted by Sakha",
       Line: ((i.lines as { amount: number; account_id: string; description?: string }[] | undefined) ?? [{ amount: Number(i.amount), account_id: String(i.account_id), description: i.memo as string | undefined }]).map((l) => ({ DetailType: "AccountBasedExpenseLineDetail", Amount: Number(l.amount), Description: l.description, AccountBasedExpenseLineDetail: { AccountRef: { value: String(l.account_id) } } })),
     };
     const r = await call<{ Bill: { Id: string; TotalAmt: number; DocNumber?: string } }>(`${qbBase()}/v3/company/{realmId}/bill?minorversion=75`, { body });

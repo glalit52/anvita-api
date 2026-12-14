@@ -1,4 +1,4 @@
-# Anvita AI Workers — Backend
+# Sakha by Anvita — Backend
 
 The API and agent runtime behind the [Anvita web app](https://github.com/glalit52/anvita-ai-workers).
 It provides workspace authentication, SSO (Google, Microsoft,
@@ -275,3 +275,7 @@ Full guide: **[docs/DEPLOY.md](docs/DEPLOY.md)** — environments, variables, pr
 - More voice providers (Exotel, Plivo) behind the `VoiceProvider` interface in `src/channels/voice.ts`; Bedrock / Vertex model providers in `src/runtime/model.ts`.
 - SAML single logout; interactive MCP OAuth (servers take a bearer token today).
 - Third-party audits (SOC 2, ISO 27001) and a HIPAA BAA programme before selling regulated-data mode to US healthcare.
+
+### GitHub review queue
+
+In Integrations, connect GitHub with a fine-grained token scoped to the repositories Sakha should read. Grant **Pull requests** read permission. Ask Sakha to list the review queue for an owner and repository, or select `github.pulls.review_queue` in a tool step. The action returns links, draft status and requested reviewers and teams for up to 30 open pull requests per page. Use the optional `page` input for subsequent pages.

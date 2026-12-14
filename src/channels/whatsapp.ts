@@ -45,7 +45,7 @@ export async function handleWhatsAppMessage(change: WaChange, log: FastifyBaseLo
       const [, approvalId, decision] = choice.split(":");
       const who = await deciderFor(conn.workspaceId, { phone: m.from });
       if (!who) {
-        await sendWhatsApp(conn, m.from, "This number isn't linked to an Anvita member. Add it in Settings → Profile.");
+        await sendWhatsApp(conn, m.from, "This number isn't linked to a Sakha member. Add it in Settings → Profile.");
         continue;
       }
       try {

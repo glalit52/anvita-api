@@ -6,7 +6,7 @@ import { templates } from "../catalog/index.js";
 import { newId } from "../lib/ids.js";
 
 /**
- * The proactive engine: finds requests people make to Anvita again and again (in the web app,
+ * The proactive engine: finds requests people make to Sakha again and again (in the web app,
  * Slack, WhatsApp or Teams) and suggests turning each into a Worker. Deterministic and cheap: no
  * model calls, so it can run for every workspace every day.
  *
@@ -138,7 +138,7 @@ export async function mineWorkspace(workspaceId: string): Promise<number> {
   }
   if (created) {
     const { notify } = await import("./notifications.js");
-    await notify({ workspaceId, appId: "anvita", title: created === 1 ? "Anvita noticed a request you make often — automate it?" : `Anvita noticed ${created} requests you make often — automate them?`, meta: "Home → Suggested automations", href: "/home#suggestions" }).catch(() => {});
+    await notify({ workspaceId, appId: "anvita", title: created === 1 ? "Sakha noticed a request you make often — automate it?" : `Sakha noticed ${created} requests you make often — automate them?`, meta: "Home → Suggested automations", href: "/home#suggestions" }).catch(() => {});
   }
   return created;
 }
