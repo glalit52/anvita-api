@@ -65,3 +65,5 @@ Email delivery uses RESEND_API_KEY and a verified EMAIL_FROM sender. Configure o
 Existing installations may contain seeded accounts, threads or old sample connections. Review ownership before deleting persisted workspace data. Reconnect old connections with actual provider credentials.
 
 The web smoke suite also publishes a trigger → knowledge search → end Worker, starts a real job and checks the retrieved passage in its persisted trace. Run it against a disposable workspace database using the web README.
+
+Authenticated source importers can POST appId, label, content and an optional url to /v1/knowledge-bases/{id}/sources. Registration indexes the supplied text. The importer must retrieve the original document and supply updated content when importing a new snapshot.

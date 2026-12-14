@@ -119,12 +119,12 @@ export function serializeWorker(w: typeof S.workers.$inferSelect, stats?: { runs
   };
 }
 
-export function serializeKb(kb: typeof S.knowledgeBases.$inferSelect, sources: (typeof S.kbSources.$inferSelect)[], counts: { docs: number; chunks: number }): C.KnowledgeBase {
+export function serializeKb(kb: typeof S.knowledgeBases.$inferSelect, sources: (typeof S.kbSources.$inferSelect & { docs?: number })[], counts: { docs: number; chunks: number }): C.KnowledgeBase {
   return {
     id: kb.id,
     name: kb.name,
     description: kb.description,
-    sources: sources.map((s) => ({ appId: s.appId, label: s.label, docs: 0, status: s.status, lastSync: s.lastSyncAt ? s.lastSyncAt.toISOString() : "never" })),
+    sources: sources.map((s) => ({ appId: s.appId, label: s.label, docs: s.docs ?? 0, status: s.status, lastSync: s.lastSyncAt ? s.lastSyncAt.toISOString() : "never" })),
     docs: counts.docs,
     chunks: counts.chunks,
     usedBy: kb.usedBy,

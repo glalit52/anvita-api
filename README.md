@@ -1,7 +1,7 @@
 # Anvita AI Workers — Backend
 
 The API and agent runtime behind the [Anvita web app](https://github.com/glalit52/anvita-ai-workers).
-It turns the frontend's mock store into a real multi-tenant service: auth, SSO (Google, Microsoft,
+It provides workspace authentication, SSO (Google, Microsoft,
 SAML) and SCIM provisioning, chat with a Claude-powered agent that pulls data, runs code and takes
 governed actions, AI Workers that execute their Studio workflow graph step by step (versions,
 schedules, webhooks, evals), live connectors for every catalog app plus MCP servers and imported

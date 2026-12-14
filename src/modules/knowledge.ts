@@ -36,10 +36,12 @@ async function kbWithCounts(workspaceId: string, ids?: string[]) {
   const kbs = await db.select().from(knowledgeBases).where(and(eq(knowledgeBases.workspaceId, workspaceId), ...(ids ? [inArray(knowledgeBases.id, ids)] : []))).orderBy(asc(knowledgeBases.createdAt));
   if (!kbs.length) return [];
   const kbIds = kbs.map((k) => k.id);
-  const sources = await db.select().from(kbSources).where(inArray(kbSources.kbId, kbIds));
+  const sources = await db.select({ source: kbSources, docs: sql<number>`count(${kbDocuments.id})::int` }).from(kbSources)
+    .leftJoin(kbDocuments, eq(kbDocuments.sourceId, kbSources.id))
+    .where(inArray(kbSources.kbId, kbIds)).groupBy(kbSources.id);
   const counts = await db.select({ kbId: kbDocuments.kbId, docs: sql<number>`count(*)::int`, chunks: sql<number>`coalesce(sum(${kbDocuments.chunks}),0)::int` }).from(kbDocuments).where(inArray(kbDocuments.kbId, kbIds)).groupBy(kbDocuments.kbId);
   const byKb = new Map(counts.map((c) => [c.kbId, c]));
-  return kbs.map((k) => serializeKb(k, sources.filter((s) => s.kbId === k.id), byKb.get(k.id) ?? { docs: 0, chunks: 0 }));
+  return kbs.map((k) => serializeKb(k, sources.filter((s) => s.source.kbId === k.id).map((s) => ({ ...s.source, docs: s.docs })), byKb.get(k.id) ?? { docs: 0, chunks: 0 }));
 }
 
 export const knowledgeRoutes: FastifyPluginAsyncZod = async (app) => {
@@ -72,11 +74,12 @@ export const knowledgeRoutes: FastifyPluginAsyncZod = async (app) => {
     return reply.status(204).send();
   });
 
-  /** Register a connected source (Drive folder, website, Notion space…). Sync is performed by connector drivers. */
-  app.post("/knowledge-bases/:id/sources", { preHandler: app.authorize("knowledge:write"), schema: { tags, params: idParam, body: z.object({ appId: z.string(), label: z.string().max(200) }) } }, async (req, reply) => {
+  /** Index source content supplied by an authenticated importer. */
+  app.post("/knowledge-bases/:id/sources", { preHandler: app.authorize("knowledge:write"), schema: { tags, params: idParam, body: z.object({ appId: z.string(), label: z.string().trim().min(1).max(200), content: z.string().trim().min(1).max(2_000_000), url: z.string().url().optional() }) } }, async (req, reply) => {
     const a = auth(req);
     assertFound((await db.select().from(knowledgeBases).where(and(eq(knowledgeBases.id, req.params.id), eq(knowledgeBases.workspaceId, a.workspaceId))))[0], "Knowledge base");
-    await db.insert(kbSources).values({ id: newId("kbs"), kbId: req.params.id, workspaceId: a.workspaceId, appId: req.body.appId, label: req.body.label, status: "synced", lastSyncAt: new Date() });
+    const { appId, label, content, url } = req.body;
+    await ingestDocument({ workspaceId: a.workspaceId, kbId: req.params.id, title: label, content, url, source: { appId, label } });
     return reply.status(201).send((await kbWithCounts(a.workspaceId, [req.params.id]))[0]);
   });
 
