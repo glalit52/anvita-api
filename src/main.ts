@@ -18,19 +18,28 @@ async function main() {
     runner = new JobRunner(log.child({ component: "jobs" }));
     await runner.start();
     if (config.SCHEDULER_ENABLED) {
-      const tick = () => schedulerTick(log.child({ component: "scheduler" })).catch((err) => log.error({ err }, "scheduler tick failed"));
+      const tick = () =>
+        schedulerTick(log.child({ component: "scheduler" })).catch((err) =>
+          log.error({ err }, "scheduler tick failed"),
+        );
       // Align to the start of each minute.
-      setTimeout(() => {
-        void tick();
-        scheduler = setInterval(tick, 60_000);
-      }, 60_000 - (Date.now() % 60_000) + 500);
+      setTimeout(
+        () => {
+          void tick();
+          scheduler = setInterval(tick, 60_000);
+        },
+        60_000 - (Date.now() % 60_000) + 500,
+      );
     }
   }
   if (config.ROLE !== "worker") {
     await ensureListening();
     await app.listen({ host: config.HOST, port: config.PORT });
   }
-  log.info({ role: config.ROLE, env: config.NODE_ENV }, "anvita backend started");
+  log.info(
+    { role: config.ROLE, env: config.NODE_ENV },
+    "anvita backend started",
+  );
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
