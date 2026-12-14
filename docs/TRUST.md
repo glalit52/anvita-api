@@ -1,10 +1,6 @@
-# Anvita — Security, privacy and compliance
+# Sakha by Anvita — Security, privacy and compliance
 
-This page describes the controls the Anvita platform **enforces in code**, so customers' security,
-privacy and compliance teams can map them to their own programmes. It is not a certification. Anvita
-has not completed SOC 2, ISO 27001 or a HIPAA attestation; any sample certificate shown in the
-web app's demo mode is placeholder content. Treat this document as the scope statement until
-those audits exist.
+This guide describes Sakha’s application controls. Teams can review their workspace configuration in **Settings → Security** and use the controls below when assessing a particular deployment. Formal audit evidence and contractual commitments for that deployment require separate verification.
 
 ## Data isolation
 
@@ -42,13 +38,13 @@ turns it on. While it's on:
 | Control | Behaviour |
 |---|---|
 | PII redaction | Always on: Aadhaar, PAN, phone, card and bank numbers are masked in run logs and the audit log; can't be switched off. |
-| Outbound actions | Everything that leaves Anvita (email, messages, calendar invites, tickets in other systems…) waits for an admin's approval, even when a policy would allow it. |
+| Outbound actions | Everything that leaves Sakha (email, messages, calendar invites, tickets in other systems…) waits for an admin's approval, even when a policy would allow it. |
 | Web search | Off, so prompts that may hold patient data aren't sent to a search engine (re-enable with `compliance.allowWeb`). |
-| Healthcare employees | Draft and route only: no diagnosis, no prescribing, emergencies escalated to people. PHI-redaction, ICD-10 and claim-checklist tools are rule-based and run inside Anvita. |
+| Healthcare employees | Draft and route only: no diagnosis, no prescribing, emergencies escalated to people. PHI-redaction, ICD-10 and claim-checklist tools are rule-based and run inside Sakha. |
 | Posture report | `GET /v1/workspace/compliance` (and the Security page) lists which recommended controls are on: 2-step, SSO, retention, session limit, IP allowlist. |
 
 Customers remain responsible for their own legal basis for processing, signing a BAA/DPA where
-their law requires one, and deciding which data they bring into Anvita.
+their law requires one, and deciding which data they bring into Sakha.
 
 ## Retention and deletion
 
@@ -69,7 +65,7 @@ their law requires one, and deciding which data they bring into Anvita.
 - Staff consoles need 2-step verification or SSO; roles are super admin, support and billing.
 - Health, metrics, traces (OpenTelemetry) and error reporting (Sentry); nightly encrypted backups
   with a tested restore script (see [DEPLOY.md](DEPLOY.md)).
-- Data region is shown per workspace; the default deployment is India (Mumbai).
+- Confirm the actual database, storage and backup regions with the deployment operator.
 
 ## Reporting a vulnerability
 

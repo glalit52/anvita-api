@@ -2,6 +2,8 @@
 
 Use the TypeScript backend in this checkout and the Next.js app in the sibling anvita-ai-workers-frontend/apps/web directory. Install Node 22+, npm and Docker with Compose, or supply an existing PostgreSQL 16 database with pgvector support. Use a fresh database for a new installation.
 
+For product scope, roles and example workflows, read the [Sakha product guide](PRODUCT.md).
+
 ## Configure the backend
 
 Copy .env.example to .env on first setup. Preserve the existing file and encryption key on upgrades.
