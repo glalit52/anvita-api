@@ -184,21 +184,14 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
 
   /** Manual top-up for self-hosted / development setups without a payment provider. */
   app.post("/billing/topup", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ credits: z.number().int().min(1000).max(10_000_000), reference: z.string().max(200).optional() }) } }, async (req) => {
-    const a = auth(req);
-    const avail = providers();
-    if (avail.razorpay || avail.stripe) throw badRequest("Buy credits through checkout");
-    await grant(a.workspaceId, req.body.credits, "topup", { by: a.userId, provider: "manual", reference: req.body.reference ?? null });
-    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "billing.topup", target: `${req.body.credits.toLocaleString("en-IN")} credits`, ip: req.ip });
-    const balance = await getBalance(a.workspaceId);
-    await publish({ workspaceId: a.workspaceId, type: "billing.updated", data: balance });
-    return balance;
+    throw badRequest("Purchase credits through a configured checkout provider.");
   });
 
   // ─── Analytics ───
-  app.get("/analytics/overview", { preHandler: app.authorize("workspace:read"), schema: { tags: ["analytics"], querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }) } }, async (req) => {
+  app.get("/analytics/overview", { preHandler: app.authorize("workspace:read"), schema: { tags: ["analytics"], querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30), workerId: z.string().optional() }) } }, async (req) => {
     const a = auth(req);
     const since = new Date(Date.now() - req.query.days * 86400_000);
-    const scope = and(eq(runs.workspaceId, a.workspaceId), gte(runs.createdAt, since));
+    const scope = and(eq(runs.workspaceId, a.workspaceId), gte(runs.createdAt, since), req.query.workerId ? eq(runs.workerId, req.query.workerId) : undefined);
     const [totals] = await db
       .select({
         runs: sql<number>`count(*)::int`,

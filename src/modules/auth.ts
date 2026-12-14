@@ -305,7 +305,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   // ─── Browser push ───
-  app.get("/push/key", { schema: { tags } }, async () => ({ enabled: pushEnabled(), publicKey: config.VAPID_PUBLIC_KEY ?? null }));
+  app.get("/push/key", { schema: { tags } }, async () => ({ enabled: pushEnabled(), publicKey: pushEnabled() ? config.VAPID_PUBLIC_KEY : null }));
   app.post("/me/push-subscriptions", { preHandler: app.authenticateUser, schema: { tags, body: z.object({ endpoint: z.string().url().max(2000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) }) } }, async (req, reply) => {
     if (!pushEnabled()) throw badRequest("Browser push isn't configured on this server (VAPID keys)");
     await subscribePush(auth(req).userId!, req.body, req.headers["user-agent"]);

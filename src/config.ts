@@ -35,7 +35,7 @@ const schema = z.object({
   MODEL_ACT: z.string().default("claude-sonnet-5-5"),
   MODEL_PLAN: z.string().default("claude-opus-5-5"),
   MODEL_FAST: z.string().default("claude-haiku-5-5"),
-  /** "anthropic" calls Claude; "scripted" is a deterministic offline model for dev/tests/demos. Default: anthropic when a key is set. */
+  /** "anthropic" calls Claude; "scripted" is available only in automated tests. */
   MODEL_PROVIDER: z.enum(["anthropic", "scripted"]).optional(),
   AGENT_MAX_STEPS: z.coerce.number().int().default(24),
   AGENT_MAX_TOKENS: z.coerce.number().int().default(16000),
@@ -147,5 +147,5 @@ export function sandboxProvider(): "docker" | "process" | "disabled" {
 }
 
 export function modelProvider(): "anthropic" | "scripted" {
-  return config.MODEL_PROVIDER ?? (config.ANTHROPIC_API_KEY ? "anthropic" : "scripted");
+  return config.NODE_ENV === "test" && config.MODEL_PROVIDER !== "anthropic" ? "scripted" : "anthropic";
 }

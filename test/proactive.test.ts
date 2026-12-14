@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../src/db/client.js";
@@ -80,7 +81,7 @@ describe("spend limits", () => {
   it("stops a run that goes past the per-run limit", async () => {
     const s = await signup(ctx.app, { domain: "kesarfoods.in" });
     const api = client(ctx.app, s);
-    for (const appId of ["metaads", "gmail"]) await api.post("/v1/connections", { appId });
+    for (const appId of ["metaads", "gmail"]) await connectFixture(s, appId);
     await api.patch("/v1/workspace/settings", { "billing.runCap": 1 });
     const t = await api.post("/v1/threads", { text: "Get Meta ads ROAS for last week, build a PDF report and email it to investors@saffronvc.in" });
     await ctx.runner.drain();

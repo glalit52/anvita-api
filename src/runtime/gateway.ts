@@ -36,7 +36,7 @@ export async function runActor(run: Run): Promise<ToolContext["actor"]> {
 export async function resolveConnection(run: Run, tool: ToolDef): Promise<ToolContext["connection"] | "missing"> {
   if (!tool.needsConnection || SYSTEM_APPS.has(tool.appId)) return null;
   const [conn] = await db.select().from(connections).where(and(eq(connections.workspaceId, run.workspaceId), eq(connections.appId, tool.appId)));
-  if (!conn || conn.status !== "healthy") return "missing";
+  if (!conn?.credentialsEnc || conn.mode !== "live" || conn.status !== "healthy") return "missing";
   await db.update(connections).set({ actionsUsed30d: sql`${connections.actionsUsed30d} + 1` }).where(eq(connections.id, conn.id));
   const creds = parseCredentials(conn.credentialsEnc);
   return creds ? { id: conn.id, credentials: creds } : null;

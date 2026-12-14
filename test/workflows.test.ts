@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { workspaceRegistry } from "../src/runtime/tools/registry.js";
@@ -46,7 +47,7 @@ describe("workflow engine", () => {
   it("routes branches, joins paths, maps data and records a trace", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "shopify" });
+    await connectFixture(s, "shopify");
     const w = await worker(
       api,
       [
@@ -95,8 +96,8 @@ describe("workflow engine", () => {
   it("runs code in the sandbox with tools, files and policy limits", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "hubspot" });
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(s, "hubspot");
+    await connectFixture(s, "gmail");
     const code = `deals = tools.hubspot.deals.search(range="last_30d")
 files.csv("deals.csv", deals["deals"])
 try:
@@ -127,7 +128,7 @@ return {"total": deals["total"], "n": len(deals["deals"]), "blocked": blocked, "
   it("loops over items and calls other Workers", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "slack" });
+    await connectFixture(s, "slack");
     const child = await worker(api, [n("t1", "trigger", "Called"), n("end", "end", "Done", { outcome: "{{ upper(trigger.name) }}" })], [e("t1", "end")]);
     const parent = await worker(
       api,
@@ -153,7 +154,7 @@ return {"total": deals["total"], "n": len(deals["deals"]), "blocked": blocked, "
     const waiting = await run(api, w.id);
     expect(waiting.status).toBe("waiting_auth");
     expect(waiting.trace.nodes.find((x: any) => x.id === "z1")).toMatchObject({ status: "waiting", waitingFor: "auth" });
-    await api.post("/v1/connections", { appId: "zendesk" });
+    await connectFixture(s, "zendesk");
     await ctx.runner.drain();
     const done = (await api.get(`/v1/runs/${waiting.id}`)).body;
     expect(done.status).toBe("succeeded");
@@ -190,7 +191,7 @@ return {"total": deals["total"], "n": len(deals["deals"]), "blocked": blocked, "
   it("runs the stock alert template end to end with real code", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    for (const appId of ["shopify", "slack"]) await api.post("/v1/connections", { appId });
+    for (const appId of ["shopify", "slack"]) await connectFixture(s, appId);
     const w = await api.post("/v1/workers", { from: "template", templateId: "tpl-stock" });
     await api.post(`/v1/workers/${w.body.id}/publish`, {});
     const done = await run(api, w.body.id, { threshold: 100 });

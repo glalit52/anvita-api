@@ -4,8 +4,7 @@ import { db } from "../../db/client.js";
 import { artifacts, memories } from "../../db/schema.js";
 import { newId } from "../../lib/ids.js";
 import { searchKnowledge } from "../../services/knowledge.js";
-import { demoData } from "./demo-data.js";
-import { hasLiveDriver, runLive } from "../../connectors/index.js";
+import { runLive } from "../../connectors/index.js";
 import type { ToolContext, ToolDef, ToolResult } from "./types.js";
 import { DOMAIN_TOOLS } from "./domain.js";
 import { assertPublicUrl } from "../../lib/net.js";
@@ -17,14 +16,10 @@ function emailDomain(addr: string) {
   return addr.split("@")[1]?.toLowerCase().trim() ?? "";
 }
 
-/**
- * Run an app action through the connector layer: the live driver when the connection has
- * credentials, otherwise the clearly-labelled demo driver (so flows work before apps are set up).
- */
 async function runConnector(appId: string, action: string, input: Record<string, unknown>, ctx: ToolContext, summarize: (out: Record<string, any>) => string): Promise<ToolResult> {
-  const live = ctx.connection && hasLiveDriver(action);
-  const output = live ? await runLive(appId, action, input, ctx.connection!) : demoData(action, input);
-  return { output, summary: `${summarize(output)}${live ? "" : " · demo data"}`, credits: 2 };
+  if (!ctx.connection) throw new Error(`Connect ${appName(appId)} before running this action.`);
+  const output = await runLive(appId, action, input, ctx.connection);
+  return { output, summary: summarize(output), credits: 2 };
 }
 
 type Summ = (out: Record<string, any>) => string;

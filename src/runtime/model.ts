@@ -229,7 +229,9 @@ export async function callModel(call: ModelCall): Promise<ModelTurn> {
   const routed: ModelCall = { ...call, tier: routeTier(call.tier, s), webSearch: !!call.webSearch && s.webBrowsing };
   // A workspace's own key always calls Claude, even on servers running the offline model.
   if (s.apiKey) return callAnthropic(routed, { apiKey: s.apiKey, fallback: s.fallback });
-  return modelProvider() === "anthropic" ? callAnthropic(routed, { fallback: s.fallback }) : callScripted(routed);
+  if (modelProvider() === "scripted") return callScripted(routed);
+  if (!config.ANTHROPIC_API_KEY) throw new Error("Configure ANTHROPIC_API_KEY on the server or add a workspace key in Settings → Models.");
+  return callAnthropic(routed, { fallback: s.fallback });
 }
 
 export { toolByName };

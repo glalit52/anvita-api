@@ -48,7 +48,7 @@ describe("API-key connectors", () => {
     expect((await api.post("/v1/connections", { appId: "gmail", credentials: { token: "x" } })).body.error.message).toContain("OAuth");
   });
 
-  it("runs agent tools against the live API and falls back to demo data without credentials", async () => {
+  it("runs agent tools against the live API and pauses a separate workspace until it connects", async () => {
     mock.get("https://kesar.myshopify.com").intercept({ path: "/admin/api/2025-10/shop.json", method: "GET" }).reply(200, { shop: { name: "Kesar" } }, json);
     mock
       .get("https://kesar.myshopify.com")
@@ -68,14 +68,12 @@ describe("API-key connectors", () => {
     const run = (await api.get(`/v1/runs/${t.body.run.id}`)).body;
     expect(run.status).toBe("succeeded");
 
-    // Another workspace without credentials gets labelled demo data.
     const s2 = await signup(ctx.app);
     const api2 = client(ctx.app, s2);
-    await api2.post("/v1/connections", { appId: "shopify" });
+    expect((await api2.post("/v1/connections", { appId: "shopify" })).status).toBe(400);
     const t2 = await api2.post("/v1/threads", { text: "How did our Shopify orders do this week?" });
     await ctx.runner.drain();
-    const th2 = (await api2.get(`/v1/threads/${t2.body.id}`)).body;
-    expect(th2.messages[1].blocks.find((b: any) => b.type === "steps").steps.find((x: any) => x.appId === "shopify").detail).toContain("demo data");
+    expect((await api2.get(`/v1/runs/${t2.body.run.id}`)).body.status).toBe("waiting_auth");
   });
 });
 

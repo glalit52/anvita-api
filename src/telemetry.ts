@@ -42,7 +42,7 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
         "@opentelemetry/instrumentation-fs": { enabled: false },
         "@opentelemetry/instrumentation-dns": { enabled: false },
         "@opentelemetry/instrumentation-net": { enabled: false },
-        "@opentelemetry/instrumentation-http": { ignoreIncomingRequestHook: (req) => req.url === "/healthz" || req.url === "/readyz" || req.url === "/metrics" },
+        "@opentelemetry/instrumentation-http": { ignoreIncomingRequestHook: (req: import("node:http").IncomingMessage) => req.url === "/healthz" || req.url === "/readyz" || req.url === "/metrics" },
       }),
     ],
   });

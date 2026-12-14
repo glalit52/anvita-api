@@ -309,12 +309,19 @@ export const workerRoutes: FastifyPluginAsyncZod = async (app) => {
     return { data: rows.map(serializeEvalCase), summary: { total: rows.length, passed, passRate: rows.length ? passed / rows.length : 0, lastRunAt: rows.reduce<Date | null>((m, r) => (r.lastRunAt && (!m || r.lastRunAt > m) ? r.lastRunAt : m), null)?.toISOString() ?? null } };
   });
 
+  app.post("/workers/:id/evals", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ input: z.string().trim().min(1).max(5000), expected: z.string().trim().min(1).max(5000), category: z.string().max(50).default("general") }) } }, async (req, reply) => {
+    const a = auth(req);
+    await loadWorker(a.workspaceId, req.params.id);
+    const [row] = await db.insert(evalCases).values({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, ...req.body }).returning();
+    return reply.status(201).send(serializeEvalCase(row));
+  });
+
   app.put("/workers/:id/evals", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ cases: z.array(z.object({ id: z.string().optional(), input: z.string().min(1).max(5000), expected: z.string().min(1).max(5000), category: z.string().max(50).default("general"), score: z.number().min(0).max(1).optional(), pass: z.boolean().optional(), ms: z.number().int().min(0).optional() })).max(200) }) } }, async (req) => {
     const a = auth(req);
     await loadWorker(a.workspaceId, req.params.id);
     await db.transaction(async (tx) => {
       await tx.delete(evalCases).where(eq(evalCases.workerId, req.params.id));
-      if (req.body.cases.length) await tx.insert(evalCases).values(req.body.cases.map((c) => ({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, input: c.input, expected: c.expected, category: c.category, score: c.score ?? 0, pass: c.pass ?? false, ms: c.ms ?? 0, lastRunAt: c.score !== undefined ? new Date() : null })));
+      if (req.body.cases.length) await tx.insert(evalCases).values(req.body.cases.map((c) => ({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, input: c.input, expected: c.expected, category: c.category, score: 0, pass: false, ms: 0, lastRunAt: null })));
     });
     const rows = await db.select().from(evalCases).where(eq(evalCases.workerId, req.params.id)).orderBy(asc(evalCases.createdAt));
     return { data: rows.map(serializeEvalCase) };

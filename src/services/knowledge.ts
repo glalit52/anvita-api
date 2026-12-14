@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { asc, and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { kbChunks, kbDocuments, knowledgeBases } from "../db/schema.js";
 import { newId } from "../lib/ids.js";
@@ -49,11 +49,11 @@ async function lexicalSearch(workspaceId: string, query: string, opts: { kbIds?:
   const conds = [eq(kbChunks.workspaceId, workspaceId), sql`${kbChunks.tsv} @@ to_tsquery('simple', ${tsq})`];
   if (opts.kbIds?.length) conds.push(inArray(kbChunks.kbId, opts.kbIds));
   const rows = await db
-    .select({ chunkId: kbChunks.id, documentId: kbChunks.documentId, kbId: kbChunks.kbId, title: kbDocuments.title, content: kbChunks.content, score: sql<number>`ts_rank_cd(${kbChunks.tsv}, to_tsquery('simple', ${tsq}))` })
+    .select({ chunkId: kbChunks.id, documentId: kbChunks.documentId, kbId: kbChunks.kbId, title: kbDocuments.title, content: kbChunks.content, score: sql<number>`ts_rank_cd(${kbChunks.tsv}, to_tsquery('simple', ${tsq}))`.as("score") })
     .from(kbChunks)
     .innerJoin(kbDocuments, eq(kbDocuments.id, kbChunks.documentId))
     .where(and(...conds))
-    .orderBy(sql`5 desc`)
+    .orderBy(sql`score desc`, asc(kbChunks.id))
     .limit(opts.limit);
   return rows.map((r) => ({ ...r, score: Number(r.score) }));
 }

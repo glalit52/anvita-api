@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { policyFrom } from "../src/services/security.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
@@ -11,7 +12,7 @@ const ask = "Get Meta ads ROAS for last week, build a PDF report and email it to
 async function runFor(regulated: boolean) {
   const s = await signup(ctx.app, { domain: "kesarfoods.in" });
   const api = client(ctx.app, s);
-  for (const appId of ["metaads", "gmail"]) await api.post("/v1/connections", { appId });
+  for (const appId of ["metaads", "gmail"]) await connectFixture(s, appId);
   // This workspace lets Anvita email its own team without asking.
   expect((await api.post("/v1/policies", { name: "Internal email is fine", appliesTo: "gmail.send", condition: "external_recipients == 0", effect: "allow", priority: 1 })).status).toBe(201);
   if (regulated) expect((await api.patch("/v1/workspace/settings", { "compliance.mode": "healthcare" })).status).toBe(200);

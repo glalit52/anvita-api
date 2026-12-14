@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
@@ -36,7 +37,7 @@ describe("agent runs", () => {
     expect((await api.get(`/v1/runs/${t.body.run.id}`)).body.status).toBe("waiting_auth");
 
     for (const appId of ["metaads", "gmail"]) {
-      expect((await api.post("/v1/connections", { appId })).status).toBe(201);
+      await connectFixture(s, appId);
       await ctx.runner.drain();
     }
 
@@ -80,7 +81,7 @@ describe("agent runs", () => {
   it("does not send when the approval is rejected", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(s, "gmail");
     const t = await api.post("/v1/threads", { text: "Draft a summary and email it to someone@outside.com" });
     await ctx.runner.drain();
     const pending = (await api.get("/v1/approvals?status=pending")).body.data;
@@ -97,7 +98,7 @@ describe("agent runs", () => {
   it("enforces deny policies without asking", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(s, "gmail");
     const p = await api.post("/v1/policies", { name: "No email at all", appliesTo: "gmail.send", condition: "always", effect: "deny", priority: 1 });
     expect(p.status).toBe(201);
     expect((await api.post("/v1/policies", { name: "bad", appliesTo: "*", condition: "amount >", effect: "deny" })).status).toBe(400);
@@ -116,7 +117,7 @@ describe("agent runs", () => {
   it("only lets sufficiently senior roles approve", async () => {
     const owner = await signup(ctx.app);
     const api = client(ctx.app, owner);
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(owner, "gmail");
     await api.post("/v1/threads", { text: "Email this to x@elsewhere.com" });
     await ctx.runner.drain();
     const [a] = (await api.get("/v1/approvals?status=pending")).body.data;
@@ -133,7 +134,7 @@ describe("agent runs", () => {
     await ctx.runner.drain();
     expect((await api.get(`/v1/runs/${t.body.run.id}`)).body.status).toBe("waiting_auth");
     expect((await api.post(`/v1/runs/${t.body.run.id}/cancel`)).body.status).toBe("cancelled");
-    await api.post("/v1/connections", { appId: "shopify" });
+    await connectFixture(s, "shopify");
     await ctx.runner.drain();
     expect((await api.get(`/v1/runs/${t.body.run.id}`)).body.status).toBe("cancelled");
   });

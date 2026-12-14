@@ -24,7 +24,7 @@ const tracer = trace.getTracer("anvita");
 
 /** Run `fn` inside a span (a no-op span when tracing isn't configured). */
 export function withSpan<T>(name: string, attributes: Record<string, string | number | boolean>, fn: (span: Span) => Promise<T>): Promise<T> {
-  return tracer.startActiveSpan(name, { attributes }, async (span) => {
+  return tracer.startActiveSpan(name, { attributes }, async (span: Span) => {
     try {
       return await fn(span);
     } catch (e) {

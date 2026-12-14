@@ -1,3 +1,4 @@
+import { SYSTEM_APPS } from "../catalog/index.js";
 import type * as C from "../contracts/web.js";
 import type * as S from "../db/schema.js";
 
@@ -83,7 +84,7 @@ export function serializeMember(m: typeof S.memberships.$inferSelect): C.Member 
 }
 
 export function serializeConnection(c: typeof S.connections.$inferSelect): C.Connection & { id: string; hasCredentials: boolean; mode: "live" | "demo"; account: string | null; statusDetail: string | null } {
-  return { id: c.id, appId: c.appId, scope: c.scope, connectedBy: c.connectedByName, connectedAt: c.createdAt.toISOString(), status: c.status, sharedWith: c.sharedWith.length ? c.sharedWith : undefined, actionsUsed30d: c.actionsUsed30d, hasCredentials: !!c.credentialsEnc, mode: c.mode, account: c.account, statusDetail: c.statusDetail };
+  return { id: c.id, appId: c.appId, scope: c.scope, connectedBy: c.connectedByName, connectedAt: c.createdAt.toISOString(), status: SYSTEM_APPS.has(c.appId) || c.credentialsEnc ? c.status : "error", sharedWith: c.sharedWith.length ? c.sharedWith : undefined, actionsUsed30d: c.actionsUsed30d, hasCredentials: !!c.credentialsEnc, mode: SYSTEM_APPS.has(c.appId) ? "live" : c.mode, account: c.account, statusDetail: c.statusDetail };
 }
 
 export function serializeWorker(w: typeof S.workers.$inferSelect, stats?: { runs30d: number; successRate: number; avgCredits: number; lastRun: Date | null }): C.Worker & Record<string, unknown> {
@@ -187,8 +188,8 @@ export function serializeInbox(c: typeof S.inboxConversations.$inferSelect): C.I
   };
 }
 
-export function serializeEvalCase(e: typeof S.evalCases.$inferSelect): C.EvalCase {
-  return { id: e.id, input: e.input, expected: e.expected, category: e.category, score: e.score, pass: e.pass, ms: e.ms };
+export function serializeEvalCase(e: typeof S.evalCases.$inferSelect): C.EvalCase & { lastRunAt: string | null } {
+  return { id: e.id, input: e.input, expected: e.expected, category: e.category, lastRunAt: iso(e.lastRunAt), score: e.score, pass: e.pass, ms: e.ms };
 }
 
 export function serializeUser(u: typeof S.users.$inferSelect): C.Profile & { id: string } {

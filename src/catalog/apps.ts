@@ -1,5 +1,4 @@
-// Demo dataset mirrored from the web app mocks (apps/web/src/lib/mock). Used only by `npm run db:seed`.
-import type { AppDef, Connection } from "../../contracts/web.js";
+import type { AppDef } from "../contracts/web.js";
 
 export const apps: AppDef[] = [
   { id: "slack", name: "Slack", category: "Communication", color: "#4A154B", glyph: "S", description: "Channels, DMs, files and huddles", provider: "native", popular: true },
@@ -37,24 +36,4 @@ export const apps: AppDef[] = [
   { id: "web", name: "Web browser", category: "Data", color: "#6B7280", glyph: "◎", description: "Search and read the web", provider: "native" },
   { id: "sandbox", name: "Anvita Computer", category: "Data", color: "#5B4CF0", glyph: "⌘", description: "Runs code, builds files and apps", provider: "native" },
   { id: "delhivery", name: "Delhivery", category: "Commerce", color: "#E12229", glyph: "D", description: "Shipments, tracking and RTO", provider: "mcp" },
-];
-
-export const appById = Object.fromEntries(apps.map((a) => [a.id, a])) as Record<string, AppDef>;
-
-export const connections: Connection[] = [
-  { appId: "slack", scope: "workspace", connectedBy: "Priya Sharma", connectedAt: "Sep 02", status: "healthy", actionsUsed30d: 1840 },
-  { appId: "gmail", scope: "user", connectedBy: "Priya Sharma", connectedAt: "Sep 02", status: "healthy", actionsUsed30d: 412 },
-  { appId: "gdrive", scope: "workspace", connectedBy: "Priya Sharma", connectedAt: "Sep 02", status: "healthy", actionsUsed30d: 655 },
-  { appId: "gsheets", scope: "workspace", connectedBy: "Rahul Verma", connectedAt: "Sep 04", status: "healthy", actionsUsed30d: 290 },
-  { appId: "hubspot", scope: "workspace", connectedBy: "Aman Gupta", connectedAt: "Sep 05", status: "healthy", actionsUsed30d: 973 },
-  { appId: "shopify", scope: "workspace", connectedBy: "Rahul Verma", connectedAt: "Sep 06", status: "healthy", actionsUsed30d: 4210 },
-  { appId: "zendesk", scope: "workspace", connectedBy: "Rahul Verma", connectedAt: "Sep 06", status: "healthy", actionsUsed30d: 2388 },
-  { appId: "whatsapp", scope: "workspace", connectedBy: "Rahul Verma", connectedAt: "Sep 07", status: "healthy", actionsUsed30d: 6120 },
-  { appId: "metaads", scope: "shared", connectedBy: "Neha Iyer", connectedAt: "Sep 10", status: "healthy", sharedWith: ["Marketing"], actionsUsed30d: 380 },
-  { appId: "razorpay", scope: "workspace", connectedBy: "Kabir Mehta", connectedAt: "Sep 12", status: "healthy", actionsUsed30d: 144 },
-  { appId: "tally", scope: "user", connectedBy: "Kabir Mehta", connectedAt: "Sep 12", status: "expired", actionsUsed30d: 61 },
-  { appId: "notion", scope: "workspace", connectedBy: "Priya Sharma", connectedAt: "Sep 15", status: "healthy", actionsUsed30d: 120 },
-  { appId: "delhivery", scope: "workspace", connectedBy: "Rahul Verma", connectedAt: "Sep 20", status: "error", actionsUsed30d: 980 },
-  { appId: "web", scope: "workspace", connectedBy: "System", connectedAt: "Sep 02", status: "healthy", actionsUsed30d: 530 },
-  { appId: "sandbox", scope: "workspace", connectedBy: "System", connectedAt: "Sep 02", status: "healthy", actionsUsed30d: 760 },
 ];

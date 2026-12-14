@@ -537,7 +537,8 @@ const execKb: Executor = async (ex, node, _ns, extra) => {
 
 async function resolveKbIds(workspaceId: string, ref: string): Promise<string[] | undefined> {
   const rows = await db.select({ id: knowledgeBases.id }).from(knowledgeBases).where(and(eq(knowledgeBases.workspaceId, workspaceId), or(eq(knowledgeBases.id, ref), eq(knowledgeBases.name, ref))));
-  return rows.length ? rows.map((r) => r.id) : undefined;
+  if (!rows.length) throw new Error("The configured knowledge base could not be found in this workspace.");
+  return rows.map((r) => r.id);
 }
 
 function parseDuration(s: string): number {

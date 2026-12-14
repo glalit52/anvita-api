@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -24,7 +25,7 @@ describe("workers", () => {
     const pub = await api.post(`/v1/workers/${w.body.id}/publish`, { note: "first" });
     expect(pub.body).toMatchObject({ status: "live", version: 1 });
 
-    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await api.post("/v1/connections", { appId });
+    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await connectFixture(s, appId);
     const run = await api.post(`/v1/workers/${w.body.id}/runs`, { inputs: { range: "last_week" } });
     expect(run.status).toBe(202);
     await ctx.runner.drain();
@@ -66,7 +67,7 @@ describe("workers", () => {
     expect(draft.body.interaction).toBe("scheduled");
     expect(draft.body.apps).toEqual(expect.arrayContaining(["shopify", "slack"]));
 
-    await api.post("/v1/connections", { appId: "shopify" });
+    await connectFixture(s, "shopify");
     const t = await api.post("/v1/threads", { text: "Weekly: summarise Shopify orders into a report" });
     await ctx.runner.drain();
     const saved = await api.post("/v1/workers", { from: "thread", threadId: t.body.id, name: "Weekly orders" });

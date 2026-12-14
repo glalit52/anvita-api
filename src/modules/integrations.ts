@@ -41,8 +41,8 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
           const c = connectorFor(x.id);
           return {
             ...x,
-            connection: byApp.get(x.id)?.status ?? null,
-            mode: byApp.get(x.id)?.mode ?? null,
+            connection: byApp.get(x.id)?.mode === "demo" && !SYSTEM_APPS.has(x.id) ? "error" : byApp.get(x.id)?.status ?? null,
+            mode: SYSTEM_APPS.has(x.id) ? "live" : byApp.get(x.id)?.mode ?? null,
             auth: {
               oauth: !!c?.oauth,
               oauthConfigured: oauthConfigured(x.id),
@@ -63,7 +63,7 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
 
   /**
    * Connect (or reconnect) an app with API-key style credentials (validated against the app's
-   * spec and tested live), or without credentials to use the demo driver. OAuth apps use
+   * spec and tested live). OAuth apps use
    * `POST /connections/:appId/authorize` instead. Runs waiting on the app resume automatically.
    */
   app.post("/connections", { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({ appId: z.string(), scope: scope.default("workspace"), credentials, sharedWith: z.array(z.string()).max(50).optional() }) } }, async (req, reply) => {
