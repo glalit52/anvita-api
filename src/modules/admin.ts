@@ -320,7 +320,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     async (u, reason) => {
       await db.update(users).set({ mfaEnabled: false, totpSecretEnc: null, totpPendingEnc: null, recoveryCodes: [] }).where(eq(users.id, u.id));
       await revokeAllSessions(u.id);
-      await sendEmail({ to: u.email, subject: "Your Sakha 2-step verification was reset", text: `Hi ${u.name},\n\nAnvita support reset 2-step verification on your account (${reason}). Sign in and set it up again. If you didn't ask for this, reply to this email right away.` }).catch(() => false);
+      await sendEmail({ to: u.email, subject: "Your Sakha 2-step verification was reset", text: `Hi ${u.name},\n\nSakha support reset 2-step verification on your account (${reason}). Sign in and set it up again. If you didn't ask for this, reply to this email right away.` }).catch(() => false);
     },
     "user.mfa_reset",
   );
