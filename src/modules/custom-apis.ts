@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { assertFeature } from "../services/plans.js";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
@@ -60,18 +61,23 @@ export const customApiRoutes: FastifyPluginAsyncZod = async (app) => {
   /** Parse without saving, so the Studio can show operations before import. */
   app.post("/custom-apis/preview", { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({ spec: z.string().max(5_000_000).optional(), specUrl: z.string().url().optional() }) } }, async (req) => {
     if (!req.body.spec && !req.body.specUrl) throw badRequest("Paste a spec or give its URL");
-    const parsed = operationsFromSpec(parseSpec(req.body.spec ?? (await fetchSpec(req.body.specUrl!))));
-    return { title: parsed.title, baseUrl: parsed.baseUrl, auth: parsed.auth, operations: parsed.operations.map((o) => ({ id: o.id, method: o.method, path: o.path, summary: o.summary, sideEffect: o.sideEffect })) };
+    const spec = req.body.spec ?? await fetchSpec(req.body.specUrl!);
+    const parsed = operationsFromSpec(parseSpec(spec));
+    return { digest: createHash("sha256").update(spec).digest("hex"), title: parsed.title, baseUrl: parsed.baseUrl, auth: parsed.auth, operations: parsed.operations.map((o) => ({ id: o.id, method: o.method, path: o.path, summary: o.summary, sideEffect: o.sideEffect })) };
   });
 
   app.post(
     "/custom-apis",
-    { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({ name: z.string().trim().min(1).max(100).optional(), spec: z.string().max(5_000_000).optional(), specUrl: z.string().url().optional(), baseUrl: z.string().url().optional(), ...authFields }) } },
+    { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({ name: z.string().trim().min(1).max(100).optional(), spec: z.string().max(5_000_000).optional(), specUrl: z.string().url().optional(), digest: z.string().length(64).optional(), baseUrl: z.string().url().optional(), ...authFields }) } },
     async (req, reply) => {
       const a = auth(req);
       await assertFeature(a.workspaceId, "customApis");
       if (!req.body.spec && !req.body.specUrl) throw badRequest("Paste a spec or give its URL");
-      const parsed = operationsFromSpec(parseSpec(req.body.spec ?? (await fetchSpec(req.body.specUrl!))));
+      const spec = req.body.spec ?? await fetchSpec(req.body.specUrl!);
+      if (req.body.digest && createHash("sha256").update(spec).digest("hex") !== req.body.digest) {
+        throw badRequest("The specification changed. Preview it again before importing.");
+      }
+      const parsed = operationsFromSpec(parseSpec(spec));
       if (!parsed.operations.length) throw badRequest("The spec has no operations");
       const baseUrl = req.body.baseUrl ?? (parsed.baseUrl && /^https?:\/\//.test(parsed.baseUrl) ? parsed.baseUrl : req.body.specUrl ? new URL(parsed.baseUrl ?? "/", req.body.specUrl).toString() : null);
       if (!baseUrl) throw badRequest("The spec has no server URL — set the base URL");

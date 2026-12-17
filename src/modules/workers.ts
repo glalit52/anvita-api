@@ -341,10 +341,18 @@ export const workerRoutes: FastifyPluginAsyncZod = async (app) => {
     return { data: rows.map(serializeEvalCase), summary: { total: rows.length, passed, passRate: rows.length ? passed / rows.length : 0, lastRunAt: rows.reduce<Date | null>((m, r) => (r.lastRunAt && (!m || r.lastRunAt > m) ? r.lastRunAt : m), null)?.toISOString() ?? null } };
   });
 
-  app.post("/workers/:id/evals", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ input: z.string().trim().min(1).max(5000), expected: z.string().trim().min(1).max(5000), category: z.string().max(50).default("general") }) } }, async (req, reply) => {
+  app.post("/workers/:id/evals", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ input: z.string().trim().min(1).max(5000).optional(), runId: z.string().min(1).optional(), expected: z.string().trim().min(1).max(5000), category: z.string().max(50).default("general") }) } }, async (req, reply) => {
     const a = auth(req);
     await loadWorker(a.workspaceId, req.params.id);
-    const [row] = await db.insert(evalCases).values({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, ...req.body }).returning();
+    const { runId, expected, category } = req.body;
+    let input = req.body.input;
+    if (runId) {
+      const run = assertFound((await db.select({ input: runs.input, trigger: runs.trigger }).from(runs)
+        .where(and(eq(runs.workspaceId, a.workspaceId), eq(runs.workerId, req.params.id), eq(runs.id, runId))))[0], "Run");
+      input = JSON.stringify({ trigger: run.trigger, inputs: run.input });
+    }
+    if (!input || input.length > 5000) throw badRequest("An evaluation requires an input of 1–5000 characters.");
+    const [row] = await db.insert(evalCases).values({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, input, expected, category }).returning();
     return reply.status(201).send(serializeEvalCase(row));
   });
 

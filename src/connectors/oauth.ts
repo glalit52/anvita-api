@@ -17,6 +17,7 @@ export interface ConnectState {
   userName: string;
   appId: string;
   scope: "workspace" | "user" | "shared";
+  sharedWith?: string[];
   /** Web path to return to afterwards (e.g. the chat that asked for the connection). */
   returnTo: string;
   extra: Record<string, string>;
