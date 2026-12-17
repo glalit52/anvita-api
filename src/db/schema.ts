@@ -8,6 +8,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   real,
   text,
   timestamp,
@@ -229,6 +230,10 @@ export const customApis = pgTable("custom_apis", {
 // ─── Conversations & runs ──────────────────────────────────────────────────────
 
 export const threads = pgTable("threads", {
+  jobOwner: text("job_owner"),
+  jobDueAt: ts("job_due_at"),
+  jobCompletedAt: ts("job_completed_at"),
+  jobRemindedAt: ts("job_reminded_at"),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   createdBy: text("created_by"),
@@ -262,6 +267,7 @@ export const messages = pgTable("messages", {
 export type RunStatus = "queued" | "running" | "waiting" | "waiting_approval" | "waiting_auth" | "succeeded" | "failed" | "cancelled";
 
 export const runs = pgTable("runs", {
+  pausedByUser: boolean("paused_by_user").notNull().default(false),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   kind: text("kind").$type<"agent" | "worker" | "test">().notNull(),
@@ -290,6 +296,13 @@ export const runs = pgTable("runs", {
   createdAt: createdAt(),
 }, (t) => [index("runs_ws_created_idx").on(t.workspaceId, t.createdAt), index("runs_worker_idx").on(t.workerId, t.createdAt), index("runs_parent_idx").on(t.parentRunId)]);
 
+export const messageReceipts = pgTable("message_receipts", {
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  providerId: text("provider_id").notNull(),
+  status: text("status").notNull(),
+  receivedAt: ts("received_at").notNull().defaultNow(),
+}, table => [primaryKey({ columns: [table.workspaceId, table.providerId] })]);
+
 export const runSteps = pgTable("run_steps", {
   id: text("id").primaryKey(),
   runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
@@ -312,6 +325,10 @@ export const runSteps = pgTable("run_steps", {
 export type ApprovalAlert = { kind: "email"; to: string } | { kind: "slack"; channel: string; ts: string } | { kind: "whatsapp"; to: string } | { kind: "push"; userId: string };
 
 export const approvals = pgTable("approvals", {
+  decisionNote: text("decision_note"),
+  decidedByUserId: text("decided_by_user_id"),
+  excludedUserId: text("excluded_user_id"),
+  remindedAt: ts("reminded_at"),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   runId: text("run_id"),
@@ -379,6 +396,8 @@ export interface WorkerNode {
 export interface WorkerEdge { id: string; source: string; target: string; label?: string }
 
 export const workers = pgTable("workers", {
+  rolloutPercent: integer("rollout_percent").notNull().default(100),
+  baselineVersion: integer("baseline_version"),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   name: text("name").notNull(),

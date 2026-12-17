@@ -102,7 +102,7 @@ export function defaultApproval(tool: Pick<ToolDef, "action" | "label">, input: 
 export async function createApproval(
   run: Run,
   ctx: ToolContext,
-  a: { callId: string; title: string; action: string; appId: string; reason: string; risk: "low" | "medium" | "high"; preview: ApprovalPreview; payload: Record<string, unknown>; policyId?: string | null; approvers: string; timeoutMs?: number },
+  a: { callId: string; excludedUserId?: string; title: string; action: string; appId: string; reason: string; risk: "low" | "medium" | "high"; preview: ApprovalPreview; payload: Record<string, unknown>; policyId?: string | null; approvers: string; timeoutMs?: number },
 ) {
   const [row] = await db
     .insert(approvals)
@@ -111,6 +111,7 @@ export async function createApproval(
       workspaceId: run.workspaceId,
       runId: run.id,
       toolUseId: a.callId,
+      excludedUserId: a.excludedUserId,
       threadId: run.threadId,
       title: a.title.slice(0, 200),
       action: a.action,

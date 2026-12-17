@@ -1,7 +1,8 @@
-import { and, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { notify } from "../services/notifications.js";
+import { and, gt, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../db/client.js";
-import { approvals, events, jobs, workers } from "../db/schema.js";
+import { threads, memberships, approvals, events, jobs, workers } from "../db/schema.js";
 import { advanceRun } from "../runtime/agent.js";
 import { deliverRun } from "../channels/deliver.js";
 import { handleSlackEvent, type SlackEventEnvelope } from "../channels/slack.js";
@@ -68,6 +69,21 @@ export async function schedulerTick(log: FastifyBaseLogger, now = new Date()) {
       log.warn({ err, workerId: w.id }, "scheduled run failed to start");
     }
   }
+
+  await db.transaction(async tx => {
+    const due = await tx.update(threads).set({ jobRemindedAt: now })
+      .where(and(isNotNull(threads.jobOwner), isNull(threads.jobCompletedAt), isNull(threads.jobRemindedAt), lt(threads.jobDueAt, now))).returning();
+    for (const job of due) {
+      const [member] = await tx.select().from(memberships).where(and(eq(memberships.id, job.jobOwner!), eq(memberships.workspaceId, job.workspaceId), eq(memberships.status, "active")));
+      if (member?.userId) await notify({ workspaceId: job.workspaceId, userIds: [member.userId], appId: "anvita", title: "Job overdue", meta: job.title, href: "/chat/" + job.id }, tx);
+    }
+    const expiring = await tx.update(approvals).set({ remindedAt: now })
+      .where(and(eq(approvals.status, "pending"), isNull(approvals.remindedAt), gt(approvals.expiresAt, now),
+        lt(approvals.createdAt, new Date(now.getTime() - 300_000)), lt(approvals.expiresAt, new Date(now.getTime() + 3600_000)))).returning();
+    for (const approval of expiring) {
+      await notify({ workspaceId: approval.workspaceId, appId: approval.appId, minRole: approval.approverRole ?? "member", title: "Approval expires within an hour", meta: approval.title, href: "/approvals?id=" + approval.id }, tx);
+    }
+  });
 
   const expired = await db.update(approvals).set({ status: "expired" }).where(and(eq(approvals.status, "pending"), lt(approvals.expiresAt, now))).returning();
   for (const a of expired) {

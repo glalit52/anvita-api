@@ -1,8 +1,11 @@
+import { connectFixture } from "./provider-fixture.js";
+import { eq } from "drizzle-orm";
+import { db } from "../src/db/client.js";
+import { workers } from "../src/db/schema.js";
 import { compileThread } from "../src/catalog/factory.js";
 import type { Thread } from "../src/contracts/web.js";
 import * as connectors from "../src/connectors/index.js";
 import * as model from "../src/runtime/model.js";
-import { connectFixture } from "./provider-fixture.js";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { workspaceRegistry } from "../src/runtime/tools/registry.js";
@@ -48,6 +51,52 @@ describe("expressions", () => {
 });
 
 describe("workflow engine", () => {
+  it("falls back to the stable graph when a candidate fails", async () => {
+    const api = client(ctx.app, await signup(ctx.app));
+    const start = n("start", "trigger", "Start");
+    const end = n("end", "end", "Done", { outcome: "stable" });
+    const graph = await worker(api, [start, end], [e("start", "end")]);
+    const path = `/v1/workers/${graph.id}`;
+    await api.patch(path, {
+      nodes: [start, n("bad", "code", "Broken candidate", { language: "python", code: "raise ValueError('candidate failed')" }), end],
+      edges: [e("start", "bad"), e("bad", "end")],
+    });
+    expect((await api.post(path + "/publish", { rolloutPercent: 25 })).status).toBe(200);
+    // Force the next draw to the candidate, independently of the random traffic sampler.
+    await db.update(workers).set({ rolloutPercent: 100 }).where(eq(workers.id, graph.id));
+    const failed = await run(api, graph.id);
+    expect(failed).toMatchObject({ workerVersion: 2, status: "failed" });
+    expect(failed.error).toContain("candidate failed");
+    expect((await api.get(path)).body).toMatchObject({ rolloutPercent: 0, baselineVersion: 1 });
+    expect(await run(api, graph.id)).toMatchObject({ workerVersion: 1, status: "succeeded", output: "stable" });
+  });
+
+  it("recovers a failed read once without replaying a completed step", async () => {
+    const session = await signup(ctx.app);
+    const api = client(ctx.app, session);
+    await connectFixture(session, "slack");
+    const graph = await worker(api, [
+      n("start", "trigger", "Start"),
+      n("first", "tool", "First", { action: "slack.channels.list" }, "slack"),
+      n("second", "tool", "Second", { action: "slack.channels.list", retries: 0 }, "slack"),
+      n("end", "end", "Done"),
+    ], [e("start", "first"), e("first", "second"), e("second", "end")], { apps: ["slack"] });
+    const provider = vi.spyOn(connectors, "runLive").mockResolvedValueOnce({ channels: [] })
+      .mockRejectedValueOnce(new Error("Temporary outage")).mockResolvedValue({ channels: [] });
+    try {
+      const failed = await run(api, graph.id);
+      expect(failed.retrySteps).toEqual(["second"]);
+      const path = `/v1/runs/${failed.id}`;
+      expect((await api.post(path + "/retry")).status).toBe(200);
+      expect((await api.post(path + "/retry")).status).toBe(409);
+      await ctx.runner.drain();
+      expect((await api.get(path)).body.status).toBe("succeeded");
+      expect(provider).toHaveBeenCalledTimes(3);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
   it.each([false, true])("retains one summary of both compiled reads (approval %s)", async (approval) => {
     const session = await signup(ctx.app);
     const api = client(ctx.app, session);
@@ -116,6 +165,26 @@ describe("workflow engine", () => {
     expect(done.trace.edges.find((x: any) => x.id === "b1-a1").taken).toBe(true);
     expect(done.trace.edges.find((x: any) => x.id === "b1-a2").taken).toBe(false);
     expect((await api.get(`/v1/runs/${done.id}/trace`)).body.nodes).toHaveLength(6);
+  });
+
+  it("requires a different second reviewer and preserves the decision note", async () => {
+    const api = client(ctx.app, await signup(ctx.app));
+    const invitation = await api.post("/v1/members", { name: "Reviewer", email: "reviewer@two-person.invalid", role: "admin" });
+    const joined = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", payload: { token: invitation.body.inviteLink.split("/invite/")[1], password: "second-review-password" } });
+    const reviewer = client(ctx.app, { token: joined.json().accessToken });
+    const graph = await worker(api, [n("start", "trigger", "Start"), n("review", "approval", "Review", { approvers: "Role: Admin", secondApprover: "Role: Admin" }), n("done", "end", "Done")], [e("start", "review"), e("review", "done", "approved")]);
+    const result = await run(api, graph.id);
+    const pending = async () => (await api.get("/v1/approvals?status=pending")).body.data[0];
+    const first = await pending();
+    const decision = await reviewer.post(`/v1/approvals/${first.id}/decision`, { decision: "approved", note: "Totals checked" });
+    expect(decision.body.decisionNote).toBe("Totals checked");
+    await ctx.runner.drain();
+    const second = await pending();
+    expect(second.id).not.toBe(first.id);
+    expect((await reviewer.post(`/v1/approvals/${second.id}/decision`, { decision: "approved" })).status).toBe(403);
+    expect((await api.post(`/v1/approvals/${second.id}/decision`, { decision: "approved" })).status).toBe(200);
+    await ctx.runner.drain();
+    expect((await api.get(`/v1/runs/${result.id}`)).body.status).toBe("succeeded");
   });
 
   it("pauses on approval steps and follows approved / rejected paths", async () => {

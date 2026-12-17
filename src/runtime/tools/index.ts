@@ -87,7 +87,7 @@ export const TOOLS: ToolDef[] = [
     execute: async (input: { query: string }, ctx) => {
       const words = (input.query.match(/[\p{L}\p{N}]{3,}/gu) ?? []).slice(0, 6);
       const rows = words.length
-        ? await db.select().from(memories).where(and(eq(memories.workspaceId, ctx.workspaceId), or(...words.map((w) => ilike(memories.content, `%${w}%`))))).orderBy(desc(memories.uses)).limit(8)
+        ? await db.select().from(memories).where(and(eq(memories.workspaceId, ctx.workspaceId), eq(memories.scope, "workspace"), or(...words.map((w) => ilike(memories.content, `%${w}%`))))).orderBy(desc(memories.uses)).limit(8)
         : [];
       if (rows.length) await db.update(memories).set({ uses: sql`${memories.uses} + 1`, lastUsedAt: new Date() }).where(sql`${memories.id} in ${rows.map((r) => r.id)}`);
       return { output: { memories: rows.map((r) => ({ type: r.type, content: r.content })) }, summary: `${rows.length} memories`, credits: 0 };
@@ -104,7 +104,10 @@ export const TOOLS: ToolDef[] = [
     needsConnection: false,
     label: () => "Saved to memory",
     execute: async (input: { content: string; type?: string }, ctx) => {
-      await db.insert(memories).values({ id: newId("mem"), workspaceId: ctx.workspaceId, scope: "workspace", type: (input.type as "fact") ?? "fact", content: input.content.slice(0, 500), source: `Learned in chat (${ctx.onBehalfOf.name})`, sourceRunId: ctx.runId });
+      const personal = input.type === "preference" && ctx.actor.type === "agent";
+      if (personal && !ctx.onBehalfOf.userId) throw new Error("Sign in to save personal preferences");
+      await db.insert(memories).values({ id: newId("mem"), workspaceId: ctx.workspaceId, scope: personal ? "user" : "workspace",
+        scopeId: personal ? ctx.onBehalfOf.userId : null, type: (input.type as "fact") ?? "fact", content: input.content.slice(0, 500), source: `Learned in chat (${ctx.onBehalfOf.name})`, sourceRunId: ctx.runId });
       return { output: { saved: true }, summary: input.content.slice(0, 60), credits: 0 };
     },
   },

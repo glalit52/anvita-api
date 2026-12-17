@@ -1,4 +1,4 @@
-import { and, desc, eq, or } from "drizzle-orm";
+import { and, desc, eq, or, isNotNull, gt } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import type { ChatBlock, RunStep } from "../contracts/web.js";
 import { db } from "../db/client.js";
@@ -53,10 +53,12 @@ export interface NodeState {
   startedAt?: string;
   endedAt?: string;
   attempts?: number;
+  readOnly?: boolean;
   detail?: string;
   agent?: AgentState & { retried?: number };
   approvalId?: string;
   escalated?: boolean;
+  firstReviewer?: { id: string; name: string };
   childRunId?: string;
   map?: { items: unknown[]; states: Record<number, NodeState> };
   /** Auto-mapped tool input (so a resumed step doesn't re-ask the model). */
@@ -438,6 +440,7 @@ const execTool: Executor = async (ex, node, ns, extra, suffix = "") => {
   const actionRef = typeof cfg.action === "string" && cfg.action.trim() ? cfg.action.trim() : null;
   const tool = actionRef ? ex.reg.find(actionRef) : defaultActionFor(ex, node.appId, cfg.sideEffect === "write" || cfg.sideEffect === "external");
   if (!tool) throw new Error(actionRef ? `Unknown action "${actionRef}"` : `Choose an action for this step${node.appId ? ` (${appName(node.appId)})` : ""}`);
+  ns.readOnly = tool.sideEffect === "none";
   if (!ns.input) {
     // `input` may also be one expression producing the whole object, e.g. {{ steps.c1 }}.
     const whole = typeof cfg.input === "string" && cfg.input.includes("{{") ? renderIn(ex, cfg.input, extra) : null;
@@ -561,17 +564,24 @@ const execApproval: Executor = async (ex, node, ns, extra, suffix = "") => {
     }
     if (!needed) return { status: "done", output: { approved: true, auto: true, reason: `Condition not met: ${cond}` }, route: routeFor(ex.state, node.id, true), detail: "Not needed" };
   }
-  const callId = `wf:${node.id}${suffix}${ns.escalated ? ":escalated" : ""}`;
+  const callId = `wf:${node.id}${suffix}${ns.firstReviewer ? ":second" : ""}${ns.escalated ? ":escalated" : ""}`;
   const [existing] = await db.select().from(approvals).where(and(eq(approvals.runId, ex.run.id), eq(approvals.toolUseId, callId)));
   if (existing) {
     if (existing.status === "pending") return { status: "waiting", waitingFor: "approval", detail: "Waiting for approval" };
-    if (existing.status === "approved") return { status: "done", output: { approved: true, by: existing.decidedBy, data: existing.payload }, route: routeFor(ex.state, node.id, true), detail: `Approved by ${existing.decidedBy ?? "approver"}` };
+    if (existing.status === "approved" && cfg.secondApprover && !ns.firstReviewer) {
+      if (!existing.decidedByUserId) throw new Error("A named first reviewer is required");
+      ns.firstReviewer = { id: existing.decidedByUserId, name: existing.decidedBy ?? "First reviewer" };
+      ns.approvalId = undefined;
+      ns.escalated = false;
+      return execApproval(ex, { ...node, config: { ...cfg, condition: "always" } }, ns, extra, suffix);
+    }
+    if (existing.status === "approved") return { status: "done", output: { approved: true, by: existing.decidedBy, note: existing.decisionNote, firstReviewer: ns.firstReviewer?.name, data: existing.payload }, route: routeFor(ex.state, node.id, true), detail: `Approved by ${existing.decidedBy ?? "approver"}` };
     if (existing.status === "expired" && cfg.onTimeout !== "reject" && !ns.escalated) {
       ns.escalated = true;
       ns.approvalId = undefined;
       return execApproval(ex, { ...node, config: { ...cfg, approvers: "Role: Owner", condition: "always" } }, ns, extra, suffix);
     }
-    return { status: "done", output: { approved: false, status: existing.status, by: existing.decidedBy }, route: routeFor(ex.state, node.id, false), detail: existing.status === "expired" ? "Expired" : `Rejected by ${existing.decidedBy ?? "approver"}` };
+    return { status: "done", output: { approved: false, status: existing.status, by: existing.decidedBy, note: existing.decisionNote }, route: routeFor(ex.state, node.id, false), detail: existing.status === "expired" ? "Expired" : `Rejected by ${existing.decidedBy ?? "approver"}` };
   }
   const previewTpl = cfg.preview ?? cfg.message;
   const latest = ex.state.order.length ? ex.state.nodes[ex.state.order[ex.state.order.length - 1]]?.output : null;
@@ -579,14 +589,15 @@ const execApproval: Executor = async (ex, node, ns, extra, suffix = "") => {
   const ctx = await toolContext(ex.run, null);
   const row = await createApproval(ex.run, ctx, {
     callId,
-    title: `${node.title}${ns.escalated ? " (escalated)" : ""}`,
+    excludedUserId: ns.firstReviewer?.id,
+    title: `${node.title}${ns.firstReviewer ? " · second review" : ""}${ns.escalated ? " (escalated)" : ""}`,
     action: "workflow.approval",
     appId: node.appId ?? "anvita",
     reason: ns.escalated ? "Escalated after the first approver didn't respond" : String(cfg.reason ?? (cond !== "always" ? `Condition: ${cond}` : "Workflow approval step")),
     risk: String(cfg.risk ?? "medium") as "low",
     preview: previewFor(data, node.title),
     payload: (data && typeof data === "object" && !Array.isArray(data) ? data : { value: data }) as Record<string, unknown>,
-    approvers: String(cfg.approvers ?? "Owner"),
+    approvers: String(ns.escalated ? "Owner" : ns.firstReviewer ? cfg.secondApprover : cfg.approvers ?? "Owner"),
     timeoutMs: parseDuration(String(cfg.timeout ?? "24h")),
   });
   ns.approvalId = row.id;
@@ -909,6 +920,14 @@ async function finishWorkflow(ex: Exec, status: "succeeded" | "failed" | "cancel
   if (r && status !== "cancelled") await emitWebhook(run.workspaceId, status === "succeeded" ? "run.completed" : "run.failed", serializeRun(r));
   if (r) await checkUsageThresholds(run.workspaceId, r.creditsUsed).catch(() => {});
   if (r && run.workerId && status === "failed" && run.kind !== "test") {
+    // Fail closed on the first candidate failure. Baseline runs and stale versions cannot change traffic.
+    if (run.workerVersion != null) {
+      const [stopped] = await db.update(workers).set({ rolloutPercent: 0, updatedAt: new Date() })
+        .where(and(eq(workers.id, run.workerId), eq(workers.version, run.workerVersion), eq(workers.status, "canary"),
+          isNotNull(workers.baselineVersion), gt(workers.rolloutPercent, 0))).returning();
+      if (stopped) await notify({ workspaceId: run.workspaceId, appId: "anvita", minRole: "builder",
+        title: `${stopped.name} rolled back to v${stopped.baselineVersion}`, meta: "Candidate run failed", href: "/workers/" + stopped.id });
+    }
     await notify({ workspaceId: run.workspaceId, appId: "sandbox", title: `${ex.worker?.name ?? "Worker"} failed: ${error?.slice(0, 80) ?? "error"}`, meta: "Worker run · just now", href: `/workers/${run.workerId}`, minRole: "builder" });
   }
   if (run.parentRunId) await enqueue("run.advance", { runId: run.parentRunId });

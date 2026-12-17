@@ -223,7 +223,10 @@ export function compileThread(thread: Thread, name: string, owner: string, sched
     if (advance) y += 140;
     return id;
   };
-  const trigger = push({ kind: "trigger", title: schedule, subtitle: "Schedule · Asia/Kolkata", config: { cron: "0 9 * * MON", timezone: "Asia/Kolkata" } });
+  const repeat = /^Every (day|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) ([01]\d|2[0-3]):([0-5]\d) IST$/i.exec(schedule);
+  const weekday = repeat?.[1].toLowerCase() === "day" ? "*" : repeat?.[1].slice(0, 3).toUpperCase();
+  const cron = repeat ? `${Number(repeat[3])} ${Number(repeat[2])} * * ${weekday}` : "0 9 * * MON";
+  const trigger = push({ kind: "trigger", title: schedule, subtitle: "Schedule · Asia/Kolkata", config: { cron, timezone: "Asia/Kolkata" } });
   const tools = steps.filter((s) => s.kind === "tool" && s.appId);
   const readable = tools.filter((s) => readAction(s.appId!));
   const toolIds = readable.map((s, i) => push({ kind: "tool", title: s.label.replace(/^(Fetched|Searched|Queried|Pulled|Exported|Researched|Checked)\s+/i, ""), subtitle: readAction(s.appId!), appId: s.appId, config: { action: readAction(s.appId!)!, sideEffect: "none", range: "{{ trigger.range ?? 'last_7d' }}" } }, (i - (readable.length - 1) / 2) * 260, false));

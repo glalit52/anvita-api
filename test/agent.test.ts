@@ -127,7 +127,31 @@ describe("agent runs", () => {
     const inv = await api.post("/v1/members", { name: "M", email: "m@acme.in", role: "member" });
     const join = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", payload: { token: inv.body.inviteLink.split("/invite/")[1], password: "member-password-1" } });
     const member = client(ctx.app, { token: join.json().accessToken });
+    const privateNote = await api.post("/v1/memories", { scope: "user", type: "preference", content: "Write my summaries in Hindi" });
+    const memoryPath = "/v1/memories/" + privateNote.body.id;
+    expect((await api.get("/v1/memories?scope=user")).body.data).toHaveLength(1);
+    expect((await member.get("/v1/memories?scope=user")).body.data).toHaveLength(0);
+    expect((await member.patch(memoryPath, { content: "Changed" })).status).toBe(404);
+    expect((await member.del(memoryPath)).status).toBe(404);
     expect((await member.post(`/v1/approvals/${a.id}/decision`, { decision: "approved" })).status).toBe(403);
+  });
+
+  it("holds a queued chat until resumed and closes outstanding reviews on stop", async () => {
+    const session = await signup(ctx.app);
+    const api = client(ctx.app, session);
+    await connectFixture(session, "gmail");
+    const chat = await api.post("/v1/threads", { text: "Email this to x@elsewhere.com" });
+    const path = "/v1/runs/" + chat.body.run.id;
+    expect((await api.post(path + "/pause", { paused: true })).status).toBe(200);
+    await ctx.runner.drain();
+    expect((await api.get(path)).body).toMatchObject({ pausedByUser: true, status: "waiting" });
+    await api.post(path + "/pause", { paused: false });
+    await ctx.runner.drain();
+    const [approval] = (await api.get("/v1/approvals?status=pending")).body.data;
+    expect(approval.runId).toBe(chat.body.run.id);
+    await api.post(path + "/cancel");
+    expect((await api.post(`/v1/approvals/${approval.id}/decision`, { decision: "approved" })).status).toBe(409);
+    expect((await api.get("/v1/approvals?status=pending")).body.data).toHaveLength(0);
   });
 
   it("cancels a waiting run", async () => {

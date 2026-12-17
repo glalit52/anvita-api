@@ -2,7 +2,8 @@ import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { runSteps, invoices, approvals, creditLedger, inboxConversations, messages, payments, runs, threads, workers, workspaces } from "../db/schema.js";
+import { notify } from "../services/notifications.js";
+import { memberships, runSteps, invoices, approvals, creditLedger, inboxConversations, messages, payments, runs, threads, workers, workspaces } from "../db/schema.js";
 import { sendToChannel } from "../channels/deliver.js";
 import { AppError, assertFound, badRequest, conflict } from "../lib/errors.js";
 import { config, modelProvider } from "../config.js";
@@ -191,12 +192,19 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get("/analytics/overview", { preHandler: app.authorize("workspace:read"), schema: { tags: ["analytics"], querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30), workerId: z.string().optional() }) } }, async (req) => {
     const a = auth(req);
     const since = new Date(Date.now() - req.query.days * 86400_000);
-    const scope = and(eq(runs.workspaceId, a.workspaceId), gte(runs.createdAt, since), req.query.workerId ? eq(runs.workerId, req.query.workerId) : undefined);
+    const reviewed = sql`exists (select 1 from approvals ap where ap.run_id = ${runs.id} and ap.workspace_id = ${runs.workspaceId})`;
+    const scope = and(eq(runs.workspaceId, a.workspaceId), sql`${runs.kind} <> 'test'`, gte(runs.createdAt, since), req.query.workerId ? eq(runs.workerId, req.query.workerId) : undefined);
+    const hourly = req.query.workerId ? await db.select({
+      hour: sql<number>`extract(hour from ${runs.createdAt} at time zone 'Asia/Kolkata')::int`,
+      count: sql<number>`count(*)::int`,
+    }).from(runs).where(scope).groupBy(sql`1`) : [];
     const [totals] = await db
       .select({
         runs: sql<number>`count(*)::int`,
         succeeded: sql<number>`count(*) filter (where ${runs.status} = 'succeeded')::int`,
         failed: sql<number>`count(*) filter (where ${runs.status} = 'failed')::int`,
+        reviewed: sql<number>`count(*) filter (where ${reviewed})::int`,
+        automated: sql<number>`count(*) filter (where ${runs.kind} = 'worker' and ${runs.status} = 'succeeded' and not ${reviewed})::int`,
         agentRuns: sql<number>`count(*) filter (where ${runs.kind} = 'agent')::int`,
         workerRuns: sql<number>`count(*) filter (where ${runs.kind} = 'worker')::int`,
         credits: sql<number>`coalesce(sum(${runs.creditsUsed}),0)::int`,
@@ -210,7 +218,7 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
         runs: sql<number>`count(*)::int`,
         agent: sql<number>`coalesce(sum(${runs.creditsUsed}) filter (where ${runs.kind} = 'agent'),0)::int`,
         workers: sql<number>`coalesce(sum(${runs.creditsUsed}) filter (where ${runs.kind} = 'worker'),0)::int`,
-        automated: sql<number>`count(*) filter (where ${runs.kind} = 'worker' and ${runs.status} = 'succeeded')::int`,
+        automated: sql<number>`count(*) filter (where ${runs.kind} = 'worker' and ${runs.status} = 'succeeded' and not ${reviewed})::int`,
       })
       .from(runs)
       .where(scope)
@@ -248,9 +256,10 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     const finished = totals.succeeded + totals.failed;
     return {
       days: req.query.days,
+      hourly,
       ...totals,
       successRate: finished ? totals.succeeded / finished : 0,
-      automationRate: totals.runs ? totals.workerRuns / totals.runs : 0,
+      automationRate: totals.runs ? totals.automated / totals.runs : 0,
       // Estimate: 12 minutes of manual work saved per successful run.
       hoursSaved: Math.round((totals.succeeded * 12) / 60),
       byDay,
@@ -312,6 +321,24 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     await publish({ workspaceId, type: "inbox.updated", data: serializeInbox(c) });
     return serializeInbox(c);
   };
+
+  app.post("/inbox/:id/assign", {
+    preHandler: app.authorize("inbox:write"),
+    schema: { tags: itags, params: idParam, body: z.object({ memberId: z.string() }) },
+  }, async req => {
+    const a = auth(req);
+    return db.transaction(async tx => {
+      const [member] = await tx.select().from(memberships).where(and(eq(memberships.workspaceId, a.workspaceId), eq(memberships.id, req.body.memberId), eq(memberships.status, "active")));
+      if (!member?.userId || member.role === "viewer") throw badRequest("Choose an active team member with inbox access");
+      const [row] = await tx.update(inboxConversations).set({ status: "taken", assigneeId: member.userId, assigneeName: member.name, updatedAt: new Date() })
+        .where(and(eq(inboxConversations.workspaceId, a.workspaceId), eq(inboxConversations.id, req.params.id), sql`${inboxConversations.status} <> 'resolved'`)).returning();
+      if (!row) throw conflict("Open the conversation before assigning it");
+      await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "inbox.assigned", target: row.id, payload: { memberId: member.id } }, tx);
+      await notify({ workspaceId: a.workspaceId, appId: "anvita", userIds: [member.userId], title: "Conversation assigned to you", meta: row.customer, href: "/inbox?id=" + encodeURIComponent(row.id) }, tx);
+      await publish({ workspaceId: a.workspaceId, type: "inbox.updated", data: serializeInbox(row) }, tx);
+      return serializeInbox(row);
+    });
+  });
 
   app.post("/inbox/:id/take", { preHandler: app.authorize("inbox:write"), schema: { tags: itags, params: idParam } }, async (req) => {
     const a = auth(req);
