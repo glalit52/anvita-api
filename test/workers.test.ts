@@ -29,6 +29,8 @@ describe("workers", () => {
     await api.put(path, { ...job, completed: true });
     expect((await api.get("/v1/jobs")).body.data[0].completedAt).toBeTruthy();
     const draft = await api.post("/v1/workers", { from: "thread", threadId: thread.id, scheduleLabel: "Every Tuesday 02:15 IST" });
+    expect(draft.body).toMatchObject({ status: "draft", version: 0 });
+    expect((await api.post(`/v1/workers/${draft.body.id}/runs`, {})).status).toBe(400);
     expect(draft.body.schedule).toBe("45 20 * * MON");
     const inbox = await api.post("/v1/inbox", { workerName: "Support", customer: "Asha", channel: "widget", reason: "Review" });
     const assign = `/v1/inbox/${inbox.body.id}/assign`;
@@ -66,6 +68,12 @@ describe("workers", () => {
     for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await connectFixture(s, appId);
     const run = await api.post(`/v1/workers/${w.body.id}/runs`, { inputs: { range: "last_week" } });
     expect(run.status).toBe(202);
+    const regression = { runId: run.body.id, expected: "Report last week", category: "regression" };
+    const saved = await api.post(`/v1/workers/${w.body.id}/evals`, regression);
+    expect(saved.status).toBe(201);
+    expect(JSON.parse(saved.body.input)).toMatchObject({ inputs: { range: "last_week" } });
+    const other = (await api.post("/v1/workers", { from: "blank" })).body;
+    expect((await api.post(`/v1/workers/${other.id}/evals`, regression)).status).toBe(404);
     await ctx.runner.drain();
     // The graph runs step by step: three parallel pulls, the report, the summary — then the founder review.
     const waiting = (await api.get(`/v1/runs/${run.body.id}`)).body;

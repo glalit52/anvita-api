@@ -104,7 +104,8 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
       // The user may have left the workspace while on the provider's consent screen.
       const [m] = await db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.workspaceId, state.workspaceId), eq(memberships.userId, state.userId), eq(memberships.status, "active")));
       if (!m || !can(m.role, "connections:write")) throw new ConnectorError("You no longer have permission to connect apps in this workspace");
-      await saveConnection({ workspaceId: state.workspaceId, appId: state.appId, scope: state.scope, sharedWith: state.sharedWith, userId: state.userId, userName: state.userName, credentials: creds, ip: req.ip });
+      const connection = await saveConnection({ workspaceId: state.workspaceId, appId: state.appId, scope: state.scope, sharedWith: state.sharedWith, userId: state.userId, userName: state.userName, credentials: creds, ip: req.ip });
+      if (connection.status !== "healthy") throw new ConnectorError("Connection verification failed. Reconnect to resume the run.");
       return back(state.returnTo, { connected: state.appId });
     } catch (e) {
       req.log.warn({ err: e }, "oauth callback failed");
