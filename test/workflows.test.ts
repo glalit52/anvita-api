@@ -351,7 +351,13 @@ paths:
       summary: Create a purchase order
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/Stock" } } } }
 `;
-    const imp = await api.post("/v1/custom-apis", { spec, secret: "erp-secret" });
+    const preview = await api.post("/v1/custom-apis/preview", { spec });
+    expect(preview.status).toBe(200);
+    const { digest } = preview.body;
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    const changed = await api.post("/v1/custom-apis", { spec: spec.replace("getStock", "getInventory"), digest });
+    expect(changed.status).toBe(400);
+    const imp = await api.post("/v1/custom-apis", { spec, digest, secret: "erp-secret" });
     expect(imp.status).toBe(201);
     expect(imp.body).toMatchObject({ name: "Kesar ERP", slug: "kesar_erp", authType: "header", authName: "X-ERP-Key", hasSecret: true });
     expect(imp.body.operations.map((o: any) => [o.action, o.sideEffect])).toEqual([["api.kesar_erp.getstock", "none"], ["api.kesar_erp.createorder", "write"]]);
