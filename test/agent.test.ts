@@ -49,10 +49,13 @@ describe("agent runs", () => {
     expect(appr).toMatchObject({ action: "gmail.send", status: "pending", approverRole: "owner" });
     expect(appr.reason).toContain("External email");
 
-    // Approver edits the subject before approving.
-    const dec = await api.post(`/v1/approvals/${approvalId}/decision`, { decision: "approved", payload: { subject: "Weekly ROAS (edited)" } });
+    const notices = (await api.get("/v1/notifications")).body.data;
+    expect(notices).toEqual(expect.arrayContaining([expect.objectContaining({ href: `/approvals?id=${approvalId}` })]));
+
+    // The reviewer edits the draft before the waiting run resumes.
+    const dec = await api.post(`/v1/approvals/${approvalId}/decision`, { decision: "approved", payload: { subject: "Weekly ROAS (edited)", body: "Reviewed investor update" } });
     expect(dec.status).toBe(200);
-    expect(dec.body.preview.subject).toBe("Weekly ROAS (edited)");
+    expect(dec.body.preview).toMatchObject({ subject: "Weekly ROAS (edited)", body: "Reviewed investor update" });
     expect((await api.post(`/v1/approvals/${approvalId}/decision`, { decision: "rejected" })).status).toBe(409);
     await ctx.runner.drain();
 

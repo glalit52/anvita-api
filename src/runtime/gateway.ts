@@ -128,7 +128,7 @@ export async function createApproval(
     })
     .returning();
   await publish({ workspaceId: run.workspaceId, threadId: run.threadId, runId: run.id, type: "approval.created", data: serializeApproval(row) });
-  await notify({ workspaceId: run.workspaceId, appId: a.appId, title: `${a.title} needs your approval`, meta: `${ctx.actor.name} · just now`, href: "/approvals", minRole: row.approverRole ?? "member" });
+  await notify({ workspaceId: run.workspaceId, appId: a.appId, title: `${a.title} needs your approval`, meta: `${ctx.actor.name} · just now`, href: `/approvals?id=${encodeURIComponent(row.id)}`, minRole: row.approverRole ?? "member" });
   await emitWebhook(run.workspaceId, "approval.requested", serializeApproval(row));
   await enqueue("approval.alert", { approvalId: row.id }, { maxAttempts: 3 });
   await audit({ workspaceId: run.workspaceId, actor: ctx.actor.name, actorType: ctx.actor.type, action: "approval.requested", target: `${a.action} · ${a.title}`, payload: { approvalId: row.id, runId: run.id } });
