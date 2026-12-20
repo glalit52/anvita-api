@@ -127,6 +127,13 @@
       "when": 1796908137873,
       "tag": "0017_automation_suggestions",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797785705031,
+      "tag": "0018_console_controls",
+      "breakpoints": true
     }
   ]
 }

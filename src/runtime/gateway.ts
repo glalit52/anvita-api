@@ -1,3 +1,4 @@
+import { assertConnectorEnabled } from "../services/controls.js";
 import { and, eq, sql } from "drizzle-orm";
 import { appById, SYSTEM_APPS } from "../catalog/index.js";
 import { parseCredentials } from "../connectors/index.js";
@@ -152,6 +153,7 @@ export function nextSeq() {
 export async function executeTool(run: Run, tool: ToolDef, input: Record<string, unknown>, ctx: ToolContext, seq: number, channel?: string): Promise<ToolResult & { durationMs: number; credits: number }> {
   const started = Date.now();
   try {
+    if (tool.needsConnection) await assertConnectorEnabled(tool.appId);
     const res = await tool.execute(input, ctx);
     const credits = res.credits ?? 1;
     await charge(run.workspaceId, credits, { type: "run", id: run.id }, { tool: tool.action });
@@ -171,6 +173,7 @@ export async function executeTool(run: Run, tool: ToolDef, input: Record<string,
  * anything needing a connection or a human approval fails with an explanation instead of parking.
  */
 export async function invokeImmediately(run: Run, tool: ToolDef, input: Record<string, unknown>): Promise<ToolResult> {
+  if (tool.needsConnection) await assertConnectorEnabled(tool.appId);
   const connection = await resolveConnection(run, tool);
   if (connection === "missing") throw new Error(`${appName(tool.appId)} isn't connected. Connect it on the Integrations page, then run this again.`);
   const ctx = await toolContext(run, connection);

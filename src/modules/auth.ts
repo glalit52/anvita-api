@@ -218,6 +218,18 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.get("/me", { preHandler: app.authenticateUser, schema: { tags } }, async (req) => {
     const a = auth(req);
+    if (a.support) {
+      // Read-only support session: the staff member isn't a user here, so describe the session instead.
+      const [ws] = await db.select({ id: workspaces.id, name: workspaces.name, slug: workspaces.slug, plan: workspaces.plan, region: workspaces.region }).from(workspaces).where(eq(workspaces.id, a.workspaceId));
+      return {
+        user: { id: a.userId, name: a.userName, email: a.email, title: "Anvita Support", language: "en", timezone: "Asia/Kolkata", support: true },
+        workspaces: ws ? [{ ...ws, role: "viewer" }] : [],
+        currentWorkspaceId: a.workspaceId,
+        role: "viewer",
+        support: { grantId: a.support.grantId, readOnly: true },
+        security: { mfaEnabled: false, hasPassword: false, sessionMethod: "support", mfaRequired: false, ip: req.ip },
+      };
+    }
     const [u] = await db.select({ mfaEnabled: users.mfaEnabled, hasPassword: users.passwordHash }).from(users).where(eq(users.id, a.userId!));
     const policy = a.workspaceId ? await securityPolicy(a.workspaceId) : null;
     return { ...(await meFor(a.userId!)), currentWorkspaceId: a.workspaceId || null, role: a.workspaceId ? a.role : null, security: { mfaEnabled: !!u?.mfaEnabled, hasPassword: !!u?.hasPassword, sessionMethod: a.amr ?? null, mfaRequired: !!policy?.mfa && (a.amr ?? "pwd") === "pwd", ip: req.ip } };

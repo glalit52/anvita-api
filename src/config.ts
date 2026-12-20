@@ -22,10 +22,13 @@ const schema = z.object({
   /** HMAC secret for access tokens. Must be >= 32 chars in production. */
   JWT_SECRET: z.string().min(16).default("dev-only-insecure-jwt-secret-change-me"),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().default(15 * 60),
-  /** Comma-separated emails that are platform super admins (bootstrap; more staff are added in /admin). */
-  PLATFORM_ADMIN_EMAILS: z.string().default(""),
-  /** Platform staff must sign in with 2-step verification or SSO. Only turn off for local development. */
-  PLATFORM_REQUIRE_MFA: z.string().default("true").transform((v) => v !== "false"),
+  /**
+   * Shared secret the Anvita console API uses to call /internal/ops (at least 32 characters).
+   * Unset = the ops API is off. Keep it out of the browser; rotate by deploying both services.
+   */
+  OPS_API_TOKEN: z.string().min(32).optional(),
+  /** Optional comma-separated IPs/CIDRs allowed to call /internal/ops (e.g. the console API's egress IPs). */
+  OPS_ALLOWED_IPS: z.string().default(""),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().default(30),
   /** 32-byte key (base64 or hex) used to encrypt connection credentials at rest. */
   ENCRYPTION_KEY: z.string().default("ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzJieXRlcyE="),

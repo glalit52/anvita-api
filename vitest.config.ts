@@ -18,7 +18,7 @@ export default defineConfig({
       WEB_URL: "http://web.test",
       VOICE_WAIT_MS: "0",
       WORKFLOW_CHUNK_MS: "1000",
-      PLATFORM_ADMIN_EMAILS: "root@anvita-ops.test",
+      OPS_API_TOKEN: "test-ops-token-0123456789abcdef0123456789",
     },
     // Tests share one database; run files sequentially.
     fileParallelism: false,

@@ -71,6 +71,8 @@ export const workspaces = pgTable("workspaces", {
   /** Feature flags and notes set by platform staff (not editable by the tenant). */
   platformFlags: jsonb("platform_flags").$type<Record<string, boolean>>().notNull().default({}),
   platformNotes: text("platform_notes"),
+  /** Set by Anvita staff when onboarding the client (shown in the console). */
+  industry: text("industry").notNull().default(""),
   /** Bring-your-own Anthropic API key (AES-GCM). Calls for this workspace use it; tokens aren't charged as credits. */
   modelKeyEnc: text("model_key_enc"),
   modelKeyHint: text("model_key_hint"),
@@ -776,8 +778,12 @@ export const platformStaff = pgTable("platform_staff", {
 export const supportGrants = pgTable("support_grants", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  /** Console staff id (staff accounts live in the console's own database schema, not in users). */
   staffUserId: text("staff_user_id").notNull(),
   staffName: text("staff_name").notNull(),
+  staffEmail: text("staff_email"),
+  /** Set when staff end the session themselves. */
+  endedAt: ts("ended_at"),
   reason: text("reason").notNull(),
   status: text("status").$type<"requested" | "active" | "denied" | "revoked" | "expired">().notNull(),
   hours: integer("hours").notNull(),
@@ -806,11 +812,53 @@ export const announcements = pgTable("announcements", {
   title: text("title").notNull(),
   body: text("body").notNull().default(""),
   level: text("level").$type<"info" | "warning" | "critical">().notNull().default("info"),
+  /** Who sees it: everyone, or only some plans, regions or workspaces. */
+  target: jsonb("target").$type<AnnouncementTarget>().notNull().default({ kind: "all" }),
+  dismissible: boolean("dismissible").notNull().default(true),
   startsAt: ts("starts_at").notNull(),
   endsAt: ts("ends_at"),
   createdBy: text("created_by"),
   createdAt: createdAt(),
 });
+
+export interface AnnouncementTarget { kind: "all" | "plans" | "regions" | "clients"; plans?: string[]; regions?: string[]; clientIds?: string[] }
+
+/**
+ * Emergency controls set from the Anvita console. They live here, next to the data they
+ * govern, so the client API honours them even when the console is down. `target` is a
+ * workspace id (pause_workers; null = every workspace) or an app id (disable_connector,
+ * force_reauth). A switch is active until lifted or until `expires_at` (at most 72 hours).
+ */
+export const killSwitches = pgTable("kill_switches", {
+  id: text("id").primaryKey(),
+  kind: text("kind").$type<"pause_workers" | "disable_connector" | "force_reauth" | "maintenance_banner">().notNull(),
+  target: text("target"),
+  reason: text("reason").notNull(),
+  message: text("message"),
+  activatedBy: text("activated_by").notNull(),
+  activatedAt: ts("activated_at").notNull().defaultNow(),
+  expiresAt: ts("expires_at").notNull(),
+  liftedAt: ts("lifted_at"),
+  liftedBy: text("lifted_by"),
+}, (t) => [index("kill_switches_active_idx").on(t.expiresAt)]);
+
+/** Platform feature flags: a default plus per-workspace overrides, managed from the console. */
+export const featureFlags = pgTable("feature_flags", {
+  key: text("key").primaryKey(),
+  description: text("description").notNull().default(""),
+  defaultOn: boolean("default_on").notNull().default(false),
+  updatedBy: text("updated_by").notNull().default("system"),
+  updatedAt: updatedAt(),
+});
+
+export const featureFlagOverrides = pgTable("feature_flag_overrides", {
+  key: text("key").notNull().references(() => featureFlags.key, { onDelete: "cascade" }),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  value: boolean("value").notNull(),
+  reason: text("reason").notNull(),
+  setBy: text("set_by").notNull(),
+  setAt: ts("set_at").notNull().defaultNow(),
+}, (t) => [uniqueIndex("feature_flag_overrides_uq").on(t.key, t.workspaceId), index("feature_flag_overrides_ws_idx").on(t.workspaceId)]);
 
 /** Proactive suggestions: recurring requests Anvita noticed in chat that a Worker could take over. */
 export const automationSuggestions = pgTable("automation_suggestions", {

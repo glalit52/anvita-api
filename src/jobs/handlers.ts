@@ -1,3 +1,4 @@
+import { workersPaused } from "../services/controls.js";
 import { and, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../db/client.js";
@@ -58,6 +59,7 @@ export async function schedulerTick(log: FastifyBaseLogger, now = new Date()) {
     try {
       if (!cronMatches(w.schedule!, minute)) continue;
       if ((await workspaceStatus(w.workspaceId)).status !== "active") continue;
+      if (await workersPaused(w.workspaceId)) continue;
       const [claimed] = await db
         .update(workers)
         .set({ lastScheduledAt: minute })

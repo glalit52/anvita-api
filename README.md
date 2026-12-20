@@ -251,10 +251,14 @@ its `approvers` field (e.g. "Owner"). API keys act with builder rights limited t
 
 ## Platform console
 
-Anvita staff manage clients at `/admin` in the web app. Bootstrap the first super admins with
-`PLATFORM_ADMIN_EMAILS` (comma-separated; each needs an account and 2-step verification), then add
-support and billing staff from the console. Everything staff do is recorded in the platform audit
-log, and tenant-visible actions in the workspace's audit log too.
+Anvita staff run the platform from the separate **Anvita console** (`glalit52-anvita-console`) and its
+backend, the **console API** (`glalit52-anvita-console-api`), which has its own staff accounts, mandatory
+2-step verification, roles and a two-person rule for risky actions. The console API reads client data and
+makes every change through this service's internal ops API (`/v1/internal/ops/*`, bearer `OPS_API_TOKEN`,
+optional `OPS_ALLOWED_IPS`), so invoices, credit grants, notifications and the workspace's audit log
+("Anvita · *name*") always apply. Kill switches (pause workers, disable a connector, force re-sign-in,
+maintenance banner) and feature flags are stored here and enforced even if the console is down; clients
+see targeted announcements at `GET /v1/announcements` and their flags at `GET /v1/workspace/flags`.
 
 ## Testing
 

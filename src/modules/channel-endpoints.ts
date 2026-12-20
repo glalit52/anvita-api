@@ -1,3 +1,4 @@
+import { assertFlag } from "../services/controls.js";
 import { and, eq } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -50,6 +51,8 @@ export const channelEndpointRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post("/channel-endpoints", { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({ kind, name: z.string().trim().min(1).max(100), workerId: z.string().nullable().optional(), config: cfg.default({}), secrets: secrets.default({}) }) } }, async (req, reply) => {
     const a = auth(req);
     validate(req.body.kind, req.body.config, req.body.secrets);
+    if (req.body.kind === "voice") await assertFlag(a.workspaceId, "voice_channel", "Phone numbers");
+    if (req.body.kind === "teams") await assertFlag(a.workspaceId, "teams_channel", "Microsoft Teams");
     await checkWorker(a.workspaceId, req.body.workerId);
     const row = await createEndpoint(a.workspaceId, { ...req.body, createdBy: a.userName });
     await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "channel.created", target: `${req.body.kind} · ${req.body.name}`, ip: req.ip });

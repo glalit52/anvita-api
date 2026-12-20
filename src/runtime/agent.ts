@@ -1,3 +1,4 @@
+import { flagOn, workersPaused } from "../services/controls.js";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { appById } from "../catalog/index.js";
@@ -328,7 +329,7 @@ export async function runAgentLoop(run: Run, state: AgentState, w: MessageWriter
   const registry = new Map(o.tools.map((t) => [t.name, t]));
   const maxTurns = o.maxTurns ?? config.AGENT_MAX_STEPS;
   // Regulated-data mode keeps prompts (which may hold patient or customer data) out of web search.
-  const webAllowed = o.webSearch ? (await securityPolicy(run.workspaceId)).allowWeb : false;
+  const webAllowed = o.webSearch ? (await securityPolicy(run.workspaceId)).allowWeb && (await flagOn(run.workspaceId, "web_search")) : false;
   for (;;) {
     // Resume any tool uses left from the last model turn.
     if (state.pending) {
@@ -419,6 +420,8 @@ async function drive(runId: string, log: FastifyBaseLogger) {
   if (!run || ["succeeded", "failed", "cancelled"].includes(run.status)) return;
   // Suspended tenants' runs are held; reactivation re-queues them.
   if ((await workspaceStatus(run.workspaceId)).status !== "active") return;
+  // An Anvita "pause Workers" kill switch holds Worker runs the same way; lifting it re-queues them.
+  if (run.workerId && (await workersPaused(run.workspaceId))) return;
   if ((run.state as { engine?: string }).engine === "graph") return advanceWorkflow(run, log);
   const state = run.state as unknown as AgentState;
   const w = new MessageWriter(run, run.assistantMessageId);
@@ -431,7 +434,8 @@ async function drive(runId: string, log: FastifyBaseLogger) {
   const customer = !!(run.input as { customer?: boolean }).customer;
   const reg = await workspaceRegistry(run.workspaceId, { includeHandoff: customer });
   const allowed = sys.apps?.length ? new Set(sys.apps) : null;
-  const tools = reg.tools.filter((t) => (!customer || (!t.name.startsWith("memory_") && t.name !== "run_code")) && (!allowed || !t.needsConnection || allowed.has(t.appId)) && (!run.workerId || !["mcp", "custom_api"].includes(t.appId) || allowed?.has(t.appId)));
+  const sandboxOn = await flagOn(run.workspaceId, "code_sandbox");
+  const tools = reg.tools.filter((t) => (sandboxOn || t.name !== "run_code") && (!customer || (!t.name.startsWith("memory_") && t.name !== "run_code")) && (!allowed || !t.needsConnection || allowed.has(t.appId)) && (!run.workerId || !["mcp", "custom_api"].includes(t.appId) || allowed?.has(t.appId)));
 
   try {
     const out = await runAgentLoop(run, state, w, { system: sys.text, tools, tier: "act", log, persist: () => saveState(run.id, state), streamText: true, webSearch: run.input.web === true });
