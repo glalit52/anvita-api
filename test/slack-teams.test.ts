@@ -104,7 +104,9 @@ describe("Slack slash command", () => {
     await signedForm("/v1/hooks/slack/commands", { command: "/anvita", team_id: "TCMD3", channel_id: "C3", user_id: "U9", text: "hello", response_url: "https://hooks.slack.com/commands/y" });
     await ctx.runner.drain();
     expect(said.text).toContain("/invite");
-    expect(await db.select().from(threads).where(eq(threads.externalRef, "slack:C3:undefined"))).toHaveLength(0);
+    // Nothing was started: no thread, no run.
+    expect(await db.select().from(threads).where(eq(threads.workspaceId, s.workspaceId))).toHaveLength(0);
+    expect(await db.select().from(runs).where(eq(runs.workspaceId, s.workspaceId))).toHaveLength(0);
   });
 });
 
