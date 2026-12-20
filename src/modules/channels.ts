@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { config } from "../config.js";
 import { enqueue } from "../jobs/queue.js";
 import { connectionByExternalId, firstDelivery } from "../channels/common.js";
-import { handleSlackInteraction, verifySlackSignature, type SlackEventEnvelope, type SlackInteraction } from "../channels/slack.js";
+import { handleSlackInteraction, slackCommandReply, verifySlackSignature, type SlackCommand, type SlackEventEnvelope, type SlackInteraction } from "../channels/slack.js";
 import { verifyMetaSignature, verifyTokenMatches, type WaChange } from "../channels/whatsapp.js";
 
 /**
@@ -10,6 +10,8 @@ import { verifyMetaSignature, verifyTokenMatches, type WaChange } from "../chann
  * processed in the job queue; duplicate deliveries are dropped by event id.
  *
  *   Slack:    POST /v1/hooks/slack/events   (Event Subscriptions request URL)
+ *             POST /v1/hooks/slack/commands (Slash command request URL, e.g. /anvita)
+ *             POST /v1/hooks/slack/interactive (Interactivity request URL)
  *   WhatsApp: GET+POST /v1/hooks/whatsapp   (Meta webhook callback URL)
  */
 export const channelRoutes: FastifyPluginAsync = async (app) => {
@@ -38,6 +40,17 @@ export const channelRoutes: FastifyPluginAsync = async (app) => {
     }
     await handleSlackInteraction(payload);
     return reply.status(200).send();
+  });
+
+  /** Slash command: help / status answer at once; requests are queued and answered in a thread. */
+  app.post("/hooks/slack/commands", { schema: { hide: true }, config: { rateLimit: false } }, async (req, reply) => {
+    if (!verifySlackSignature(raw(req), req.headers["x-slack-request-timestamp"] as string, req.headers["x-slack-signature"] as string, config.SLACK_SIGNING_SECRET)) return reply.status(401).send({ error: { code: "unauthorized", message: "Bad Slack signature" } });
+    const c = req.body as Partial<SlackCommand>;
+    if (!c.team_id || !c.channel_id || !c.user_id) return reply.status(400).send({ ok: false });
+    const r = await slackCommandReply(c as SlackCommand);
+    // One attempt: the job posts a message, and a retry would post it twice.
+    if (r.queue) await enqueue("slack.command", r.queue as unknown as Record<string, unknown>, { maxAttempts: 1 });
+    return r.reply;
   });
 
   app.post("/hooks/slack/events", { schema: { hide: true }, config: { rateLimit: false } }, async (req, reply) => {

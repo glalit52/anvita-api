@@ -155,9 +155,18 @@ keyword-only.
 
 ### Channels ([`src/channels`](src/channels))
 
-- **Slack:** point the Slack app's Event Subscriptions at `/v1/hooks/slack/events` (signed, deduped).
-  @mentions and DMs start a run in a thread that mirrors the Slack thread; the answer, file links
-  and approval/connect notices are posted back into the Slack thread.
+- **Slack:** point the Slack app's Event Subscriptions at `/v1/hooks/slack/events` (signed, deduped),
+  Interactivity at `/v1/hooks/slack/interactive`, and a slash command (e.g. `/anvita`, scope
+  `commands`) at `/v1/hooks/slack/commands`. @mentions and DMs start a run in a thread that mirrors
+  the Slack thread; the answer, file links and connect notices are posted back into the thread.
+  `/anvita <request>` posts the request in the channel and answers in a thread under it;
+  `/anvita status` shows runs in progress and approvals waiting; `/anvita help` lists commands.
+- **Approval cards in the conversation:** when a run that started in Slack or Teams pauses for
+  approval, the card itself (Approve / Reject / Review) is posted in that thread. Slack buttons go
+  through the Interactivity URL; Teams Adaptive Card buttons come back to the bot, and the presser
+  is matched to a member by the email Teams reports. Either way the usual role checks apply,
+  the decision is audited with its channel, and the card is updated with the outcome (or expiry).
+  If a card can't be posted, a link to review it is sent instead.
 - **WhatsApp Cloud API:** webhook `/v1/hooks/whatsapp` (verify token + `X-Hub-Signature-256`).
   Customer messages are answered by the live Worker bound to WhatsApp with a customer-safe prompt
   and tool set. `handoff_to_human` moves the conversation to the Inbox; while a teammate has it,

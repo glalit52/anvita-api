@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 import { approvals, events, jobs, workers } from "../db/schema.js";
 import { advanceRun } from "../runtime/agent.js";
 import { deliverRun } from "../channels/deliver.js";
-import { handleSlackEvent, type SlackEventEnvelope } from "../channels/slack.js";
+import { handleSlackCommand, handleSlackEvent, type SlackCommand, type SlackEventEnvelope } from "../channels/slack.js";
 import { handleWhatsAppMessage, type WaChange } from "../channels/whatsapp.js";
 import { runWorkerEvals } from "../runtime/evals.js";
 import { embedMissing } from "../services/embeddings.js";
@@ -13,7 +13,7 @@ import { applyRetention } from "../services/retention.js";
 import { publish } from "../services/events.js";
 import { serializeApproval } from "../services/serializers.js";
 import { deliverWebhook } from "../services/webhooks.js";
-import { alertApprovers, updateApprovalAlerts } from "../services/approval-alerts.js";
+import { alertApprovers, hasCardAlerts, updateApprovalAlerts } from "../services/approval-alerts.js";
 import { sendPush, type PushJob } from "../services/push.js";
 import { purgeDeletedWorkspaces, workspaceStatus } from "../services/platform.js";
 import { billingCycle } from "../services/subscriptions.js";
@@ -25,6 +25,7 @@ export function registerJobHandlers() {
   registerJob("webhook.deliver", (p) => deliverWebhook(String(p.deliveryId)));
   registerJob("evals.run", (p) => runWorkerEvals(String(p.workspaceId), String(p.workerId)));
   registerJob("slack.event", (p, { log }) => handleSlackEvent(p as unknown as SlackEventEnvelope, log));
+  registerJob("slack.command", (p, { log }) => handleSlackCommand(p as unknown as SlackCommand, log));
   registerJob("whatsapp.message", (p, { log }) => handleWhatsAppMessage(p as unknown as WaChange, log));
   registerJob("channel.deliver", (p) => deliverRun(String(p.runId)));
   registerJob("approval.alert", (p) => alertApprovers(String(p.approvalId)));
@@ -75,7 +76,7 @@ export async function schedulerTick(log: FastifyBaseLogger, now = new Date()) {
   for (const a of expired) {
     await publish({ workspaceId: a.workspaceId, threadId: a.threadId, runId: a.runId, type: "approval.updated", data: serializeApproval(a) });
     if (a.runId) await enqueue("run.advance", { runId: a.runId });
-    if (a.alerts.some((x) => x.kind === "slack")) await enqueue("approval.alerts.update", { approvalId: a.id });
+    if (hasCardAlerts(a)) await enqueue("approval.alerts.update", { approvalId: a.id });
   }
 
   // Catch-up for chunks that missed embedding (provider outage, pgvector enabled later…).

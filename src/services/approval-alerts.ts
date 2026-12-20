@@ -15,13 +15,16 @@ import { publish } from "./events.js";
 import { roleAtLeast } from "./rbac.js";
 import { serializeApproval } from "./serializers.js";
 import { emitWebhook } from "./webhooks.js";
+import { postTeamsActivity, updateTeamsActivity } from "../channels/teams.js";
 
 /**
  * Approval requests leave the app: every eligible approver is alerted on the channel they chose
  * in their profile (email with one-click links, a Slack DM with Approve / Reject buttons, or a
  * WhatsApp message with reply buttons), falling back to email when that channel isn't set up.
  * A workspace can also post every request to one Slack channel. Decisions taken anywhere go
- * through `decideApproval`, and the Slack cards are updated to show the outcome.
+ * through `decideApproval`, and the Slack and Teams cards are updated to show the outcome.
+ * When a run that started in a Slack or Teams conversation pauses, the card is also posted
+ * right there, so whoever asked can see it and an approver in the conversation can decide.
  */
 
 export type Approval = typeof approvals.$inferSelect;
@@ -30,7 +33,7 @@ export interface Decider { userId: string | null; name: string; role: Role }
 
 // ─── Deciding ─────────────────────────────────────────────────────────────────
 
-export async function decideApproval(workspaceId: string, id: string, by: Decider, decision: Decision, opts: { payload?: Record<string, unknown>; note?: string; ip?: string; via?: "web" | "email" | "slack" | "whatsapp" | "api" } = {}) {
+export async function decideApproval(workspaceId: string, id: string, by: Decider, decision: Decision, opts: { payload?: Record<string, unknown>; note?: string; ip?: string; via?: "web" | "email" | "slack" | "teams" | "whatsapp" | "api" } = {}) {
   const row = assertFound((await db.select().from(approvals).where(and(eq(approvals.id, id), eq(approvals.workspaceId, workspaceId))))[0], "Approval");
   if (row.approverRole && !roleAtLeast(by.role, row.approverRole)) throw forbidden(`This approval needs a ${row.approverRole} or above`);
   if (row.status !== "pending") throw conflict(`Already ${row.status}${row.decidedBy ? ` by ${row.decidedBy}` : ""}`);
@@ -50,9 +53,12 @@ export async function decideApproval(workspaceId: string, id: string, by: Decide
   await audit({ workspaceId, actor: by.name, actorId: by.userId, action: `approval.${decision}`, target: `${row.action} · ${row.title}`, ip: opts.ip, channel: opts.via && opts.via !== "web" ? opts.via[0].toUpperCase() + opts.via.slice(1) : undefined, payload: { approvalId: row.id, edited: !!opts.payload, note: opts.note } });
   await emitWebhook(workspaceId, "approval.decided", serializeApproval(updated));
   if (updated.runId) await enqueue("run.advance", { runId: updated.runId }, { maxAttempts: 3 });
-  if (updated.alerts.some((a) => a.kind === "slack")) await enqueue("approval.alerts.update", { approvalId: updated.id }, { maxAttempts: 3 });
+  if (hasCardAlerts(updated)) await enqueue("approval.alerts.update", { approvalId: updated.id }, { maxAttempts: 3 });
   return updated;
 }
+
+/** Slack / Teams cards whose buttons must be replaced by the outcome once decided or expired. */
+export const hasCardAlerts = (a: Pick<Approval, "alerts">) => a.alerts.some((x) => x.kind === "slack" || x.kind === "teams");
 
 // ─── One-click links (email) ──────────────────────────────────────────────────
 
@@ -105,6 +111,8 @@ function previewLines(a: Approval): string[] {
   return lines;
 }
 
+const outcome = (status: string, by: string | null) => `${status === "approved" ? "✅ Approved" : status === "rejected" ? "❌ Rejected" : "⌛ Expired"}${by ? ` by ${by}` : ""}`;
+
 function slackBlocks(a: Approval, decided?: { status: string; by: string | null }) {
   const blocks: unknown[] = [
     { type: "section", text: { type: "mrkdwn", text: `*${decided ? "Approval" : "Approval needed"}: ${a.title}*\n${a.reason}` } },
@@ -112,7 +120,7 @@ function slackBlocks(a: Approval, decided?: { status: string; by: string | null 
   ];
   const lines = previewLines(a);
   if (lines.length) blocks.push({ type: "section", text: { type: "mrkdwn", text: lines.map((l) => `• ${l}`).join("\n").slice(0, 2900) } });
-  if (decided) blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `${decided.status === "approved" ? "✅ Approved" : decided.status === "rejected" ? "❌ Rejected" : "⌛ Expired"}${decided.by ? ` by ${decided.by}` : ""}` }] });
+  if (decided) blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: outcome(decided.status, decided.by) }] });
   else
     blocks.push({
       type: "actions",
@@ -126,9 +134,37 @@ function slackBlocks(a: Approval, decided?: { status: string; by: string | null 
   return blocks;
 }
 
-async function postSlack(conn: NonNullable<Awaited<ReturnType<typeof liveConnection>>>, channel: string, a: Approval) {
+/** Adaptive Card for Teams: Approve / Reject submit back to the bot; Review opens the web app. */
+export function teamsApprovalCard(a: Approval, decided?: { status: string; by: string | null }) {
+  const facts = [{ title: "Requested by", value: `${a.requestedBy.name} · for ${a.onBehalfOf}` }, { title: "App", value: `${appById[a.appId]?.name ?? a.appId} · risk ${a.risk}` }];
+  for (const l of previewLines(a)) {
+    const i = l.indexOf(": ");
+    facts.push({ title: l.slice(0, i), value: l.slice(i + 2) });
+  }
+  const content = {
+    type: "AdaptiveCard",
+    $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
+    version: "1.4",
+    body: [
+      { type: "TextBlock", size: "Medium", weight: "Bolder", wrap: true, text: `${decided ? "Approval" : "Approval needed"}: ${a.title}` },
+      { type: "TextBlock", wrap: true, isSubtle: true, text: a.reason },
+      { type: "FactSet", facts },
+      ...(decided ? [{ type: "TextBlock", wrap: true, weight: "Bolder", text: outcome(decided.status, decided.by) }] : []),
+    ],
+    actions: decided
+      ? [{ type: "Action.OpenUrl", title: "Open in Anvita", url: reviewUrl(a) }]
+      : [
+          { type: "Action.Submit", title: "Approve", style: "positive", data: { anvita: "approval", approvalId: a.id, decision: "approved" } },
+          { type: "Action.Submit", title: "Reject", style: "destructive", data: { anvita: "approval", approvalId: a.id, decision: "rejected" } },
+          { type: "Action.OpenUrl", title: "Review / edit", url: reviewUrl(a) },
+        ],
+  };
+  return { summary: `${decided ? "Approval" : "Approval needed"}: ${a.title}`, attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content }] };
+}
+
+async function postSlack(conn: NonNullable<Awaited<ReturnType<typeof liveConnection>>>, channel: string, a: Approval, threadTs?: string) {
   const call = makeCaller("slack", conn.id, conn.credentials);
-  const r = await call<{ ok: boolean; error?: string; channel: string; ts: string }>("https://slack.com/api/chat.postMessage", { body: { channel, text: `Approval needed: ${a.title}`, blocks: slackBlocks(a), unfurl_links: false } });
+  const r = await call<{ ok: boolean; error?: string; channel: string; ts: string }>("https://slack.com/api/chat.postMessage", { body: { channel, thread_ts: threadTs, text: `Approval needed: ${a.title}`, blocks: slackBlocks(a), unfurl_links: false } });
   if (!r.ok) throw new Error(`Slack: ${r.error}`);
   return { kind: "slack" as const, channel: r.channel, ts: r.ts };
 }
@@ -240,15 +276,41 @@ export async function alertApprovers(approvalId: string) {
   if (failures.length) await audit({ workspaceId: a.workspaceId, actor: "Anvita", actorType: "system", action: "approval.alert_failed", target: a.title, payload: { failures: failures.slice(0, 10) } });
 }
 
-/** Job: once decided (or expired), replace the buttons on every Slack card with the outcome. */
+/**
+ * A run that began in a Slack or Teams conversation paused on this approval: post the card in
+ * that conversation and remember it so it's updated with the outcome. Returns false when the
+ * card couldn't be posted (the caller falls back to a link).
+ */
+export async function postApprovalCardInThread(workspaceId: string, threadRef: string, approvalId: string): Promise<boolean> {
+  const [a] = await db.select().from(approvals).where(and(eq(approvals.id, approvalId), eq(approvals.workspaceId, workspaceId)));
+  if (!a || a.status !== "pending") return false;
+  let alert: ApprovalAlert | null = null;
+  try {
+    if (threadRef.startsWith("slack:")) {
+      const slack = await liveConnection(workspaceId, "slack");
+      const [, channel, ts] = threadRef.split(":");
+      if (slack && channel) alert = await postSlack(slack, channel, a, ts);
+    } else if (threadRef.startsWith("teams:")) {
+      const id = await postTeamsActivity(threadRef, teamsApprovalCard(a));
+      if (id) alert = { kind: "teams", ref: threadRef, activityId: id };
+    }
+  } catch {
+    return false;
+  }
+  if (!alert) return false;
+  await db.update(approvals).set({ alerts: sql`${approvals.alerts} || ${JSON.stringify([alert])}::jsonb` }).where(eq(approvals.id, a.id));
+  return true;
+}
+
+/** Job: once decided (or expired), replace the buttons on every Slack and Teams card with the outcome. */
 export async function updateApprovalAlerts(approvalId: string) {
   const [a] = await db.select().from(approvals).where(eq(approvals.id, approvalId));
   if (!a || a.status === "pending") return;
-  const slack = await liveConnection(a.workspaceId, "slack");
-  if (!slack) return;
-  const call = makeCaller("slack", slack.id, slack.credentials);
+  const decided = { status: a.status, by: a.decidedBy };
+  const slack = a.alerts.some((x) => x.kind === "slack") ? await liveConnection(a.workspaceId, "slack") : null;
+  const call = slack ? makeCaller("slack", slack.id, slack.credentials) : null;
   for (const al of a.alerts) {
-    if (al.kind !== "slack") continue;
-    await call("https://slack.com/api/chat.update", { body: { channel: al.channel, ts: al.ts, text: `${a.title} — ${a.status}`, blocks: slackBlocks(a, { status: a.status, by: a.decidedBy }) } }).catch(() => {});
+    if (al.kind === "slack" && call) await call("https://slack.com/api/chat.update", { body: { channel: al.channel, ts: al.ts, text: `${a.title} — ${a.status}`, blocks: slackBlocks(a, decided) } }).catch(() => {});
+    if (al.kind === "teams") await updateTeamsActivity(al.ref, al.activityId, teamsApprovalCard(a, decided)).catch(() => {});
   }
 }

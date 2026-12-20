@@ -311,7 +311,7 @@ export const runSteps = pgTable("run_steps", {
   endedAt: ts("ended_at"),
 }, (t) => [index("run_steps_run_idx").on(t.runId, t.seq)]);
 
-export type ApprovalAlert = { kind: "email"; to: string } | { kind: "slack"; channel: string; ts: string } | { kind: "whatsapp"; to: string } | { kind: "push"; userId: string };
+export type ApprovalAlert = { kind: "email"; to: string } | { kind: "slack"; channel: string; ts: string } | { kind: "whatsapp"; to: string } | { kind: "push"; userId: string } | { kind: "teams"; ref: string; activityId: string };
 
 export const approvals = pgTable("approvals", {
   id: text("id").primaryKey(),

@@ -10,6 +10,7 @@ import { audit } from "../services/audit.js";
 import { routeInbound } from "../channels/common.js";
 import { createEndpoint, endpointByKey, endpointSecrets, endpointWorker, listEndpoints, serializeEndpoint, updateEndpoint, type Endpoint } from "../channels/endpoints.js";
 import { handleInboundEmail, parseInbound } from "../channels/email.js";
+import { approvalAction, handleTeamsApprovalAction } from "../channels/teams-actions.js";
 import { handleTeamsActivity, verifyTeamsRequest, type TeamsActivity } from "../channels/teams.js";
 import { VOICE_PROVIDERS, voiceTurn } from "../channels/voice.js";
 import { originAllowed, readVisitor, visitorMessages, visitorToken, widgetRef } from "../channels/widget.js";
@@ -153,7 +154,9 @@ export const channelPublicRoutes: FastifyPluginAsyncZod = async (app) => {
     const activity = req.body as TeamsActivity;
     if (!activity?.serviceUrl || !activity.conversation?.id || !activity.from?.id) return reply.status(400).send();
     if (!(await verifyTeamsRequest(e, req.headers.authorization, activity))) return reply.status(401).send();
-    await handleTeamsActivity(e, activity);
+    const action = approvalAction(activity);
+    if (action) await handleTeamsApprovalAction(e, activity, action);
+    else await handleTeamsActivity(e, activity);
     return reply.status(200).send();
   });
 };
