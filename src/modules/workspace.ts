@@ -77,7 +77,9 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.patch("/workspace/settings", { preHandler: app.authorize("workspace:manage"), schema: { tags, body: z.record(z.string().max(100), z.union([z.string().max(2000), z.number(), z.boolean()])) } }, async (req) => {
     const a = auth(req);
-    const b = req.body;
+    // The integration kill switch has its own audited routes; the web app may echo these keys back.
+    const b = Object.fromEntries(Object.entries(req.body).filter(([k]) => !k.startsWith("integrations.killSwitch")));
+    if (!Object.keys(b).length) return (await db.select({ settings: workspaces.settings }).from(workspaces).where(eq(workspaces.id, a.workspaceId)))[0]?.settings ?? {};
     if (b["support.access"] !== undefined && !["ask", "always", "never"].includes(String(b["support.access"]))) throw badRequest("support.access must be ask, always or never");
     if (b["compliance.mode"] !== undefined && !["off", "healthcare", "regulated"].includes(String(b["compliance.mode"]))) throw badRequest("compliance.mode must be off, healthcare or regulated");
     if (b["security.piiRedaction"] === false) {
@@ -114,10 +116,10 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app) => {
       const [me] = await db.select({ mfa: users.mfaEnabled }).from(users).where(eq(users.id, a.userId ?? ""));
       if (!me?.mfa && a.amr !== "sso") throw badRequest("Turn on two-step verification for your own account first (Profile → Two-step verification)");
     }
-    const [ws] = await db.update(workspaces).set({ settings: sql`${workspaces.settings} || ${JSON.stringify(req.body)}::jsonb` }).where(eq(workspaces.id, a.workspaceId)).returning({ settings: workspaces.settings });
+    const [ws] = await db.update(workspaces).set({ settings: sql`${workspaces.settings} || ${JSON.stringify(b)}::jsonb` }).where(eq(workspaces.id, a.workspaceId)).returning({ settings: workspaces.settings });
     forgetPolicy(a.workspaceId);
     forgetModelSettings(a.workspaceId);
-    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "settings.updated", target: Object.keys(req.body).join(", "), ip: req.ip });
+    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "settings.updated", target: Object.keys(b).join(", "), ip: req.ip });
     return ws.settings;
   });
 

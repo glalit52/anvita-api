@@ -17,9 +17,10 @@ import { publicApiRoutes } from "./public-api.js";
 import { internalOpsRoutes } from "./internal-ops.js";
 import { platformNoticeRoutes, supportAccessRoutes } from "./support-access.js";
 import { proactiveRoutes } from "./proactive.js";
+import { medhaEmailHookRoutes, medhaEmailRoutes } from "./medha-email.js";
 
 export const registerRoutes: FastifyPluginAsync = async (app) => {
-  for (const r of [authRoutes, workspaceRoutes, chatRoutes, approvalRoutes, integrationRoutes, customApiRoutes, workerRoutes, knowledgeRoutes, governanceRoutes, opsRoutes, channelEndpointRoutes, publicApiRoutes, supportAccessRoutes, platformNoticeRoutes, proactiveRoutes]) await app.register(r);
+  for (const r of [authRoutes, workspaceRoutes, chatRoutes, approvalRoutes, integrationRoutes, customApiRoutes, workerRoutes, knowledgeRoutes, governanceRoutes, opsRoutes, channelEndpointRoutes, publicApiRoutes, supportAccessRoutes, platformNoticeRoutes, proactiveRoutes, medhaEmailRoutes]) await app.register(r);
   await app.register(workerHookRoutes);
   await app.register(channelRoutes);
   await app.register(billingHookRoutes);
@@ -27,4 +28,5 @@ export const registerRoutes: FastifyPluginAsync = async (app) => {
   await app.register(approvalLinkRoutes);
   await app.register(channelPublicRoutes);
   await app.register(internalOpsRoutes);
+  await app.register(medhaEmailHookRoutes);
 };

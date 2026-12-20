@@ -7,6 +7,7 @@ import { db, type Tx } from "../db/client.js";
 import { approvals, connections, messages, runs, threads } from "../db/schema.js";
 import { postAssistantText, toSlack, toWhatsApp } from "./common.js";
 import { sendEmailReply } from "./email.js";
+import { sendMedhaReply } from "./medha-email.js";
 import { sendTeams } from "./teams.js";
 import { postToSlack } from "./slack.js";
 import { sendWhatsApp } from "./whatsapp.js";
@@ -31,6 +32,7 @@ export async function sendToChannel(workspaceId: string, threadRef: string, mark
   if (threadRef.startsWith("teams:")) return sendTeams(threadRef, markdown);
   const [t] = await db.select({ id: threads.id, title: threads.title }).from(threads).where(and(eq(threads.workspaceId, workspaceId), eq(threads.externalRef, threadRef)));
   if (threadRef.startsWith("email:")) return sendEmailReply(threadRef, t?.title ?? "Your message", markdown);
+  if (threadRef.startsWith("medha:")) return sendMedhaReply(threadRef, t?.title ?? "Your message", markdown);
   // Widget and voice read the thread itself: a teammate's reply becomes a message in it.
   if ((threadRef.startsWith("widget:") || threadRef.startsWith("voice:")) && t) {
     await postAssistantText(workspaceId, t.id, "Support team", markdown);

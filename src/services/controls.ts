@@ -1,6 +1,6 @@
-import { and, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { db, withoutTenant } from "../db/client.js";
-import { featureFlagOverrides, featureFlags, killSwitches } from "../db/schema.js";
+import { featureFlagOverrides, featureFlags, killSwitches, workspaces } from "../db/schema.js";
 import { AppError } from "../lib/errors.js";
 
 /**
@@ -38,6 +38,29 @@ export async function workersPaused(workspaceId: string): Promise<KillSwitch | n
 export async function assertConnectorEnabled(appId: string) {
   const k = (await activeKillSwitches()).find((s) => s.kind === "disable_connector" && s.target === appId);
   if (k) throw new AppError(503, "connector_disabled", k.message ?? `This app is temporarily turned off by Anvita (${k.reason}). Try again later.`);
+}
+
+/** Tools that reach a client's connected apps: connectors, MCP servers and custom APIs. */
+export const isIntegrationTool = (t: { needsConnection: boolean; appId: string }) => t.needsConnection || t.appId === "mcp" || t.appId === "custom_api";
+
+/**
+ * The workspace's own integration kill switch (Integrations → Security), stored in workspace
+ * settings under keys only POST /connections/pause-all and /resume-all may change.
+ */
+export const INTEGRATION_PAUSE_KEYS = ["integrations.killSwitch", "integrations.killSwitchReason", "integrations.killSwitchBy"] as const;
+
+export async function integrationsPaused(workspaceId: string): Promise<{ since: string; reason: string; by: string } | null> {
+  const [w] = await withoutTenant(() => db.select({ settings: workspaces.settings }).from(workspaces).where(eq(workspaces.id, workspaceId)));
+  const s = (w?.settings ?? {}) as Record<string, unknown>;
+  return s["integrations.killSwitch"] ? { since: String(s["integrations.killSwitch"]), reason: String(s["integrations.killSwitchReason"] ?? ""), by: String(s["integrations.killSwitchBy"] ?? "") } : null;
+}
+
+/** Throws when Anvita turned this app off, or the workspace paused all its integrations. */
+export async function assertIntegrationAllowed(workspaceId: string, tool: { needsConnection: boolean; appId: string }) {
+  if (!isIntegrationTool(tool)) return;
+  await assertConnectorEnabled(tool.appId);
+  const p = await integrationsPaused(workspaceId);
+  if (p) throw new AppError(423, "integrations_paused", `Your admins paused every connected app${p.reason ? ` (${p.reason})` : ""}. An admin can resume them in Integrations → Security.`);
 }
 
 export async function maintenanceBanners() {

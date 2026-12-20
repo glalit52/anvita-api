@@ -119,6 +119,10 @@ const schema = z.object({
   SANDBOX_CPUS: z.coerce.number().default(1),
   SANDBOX_MAX_CONCURRENCY: z.coerce.number().int().default(4),
   EMAIL_FROM: z.string().default("Anvita <no-reply@anvita.ai>"),
+  /** Medha's email: medha@<workspace slug>.<domain> (or medha+<slug>@<domain>). */
+  MEDHA_EMAIL_DOMAIN: z.string().default("anvita.ai"),
+  /** Secret path segment for the inbound provider's webhook: POST /v1/hooks/medha-email/<secret>. Unset = inbound off. */
+  MEDHA_EMAIL_WEBHOOK_SECRET: z.string().min(16).optional(),
 });
 
 export type Config = z.infer<typeof schema>;

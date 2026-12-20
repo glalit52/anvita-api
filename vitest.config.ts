@@ -16,6 +16,7 @@ export default defineConfig({
       STRIPE_SECRET_KEY: "sk_test_1",
       STRIPE_WEBHOOK_SECRET: "whsec_stripe",
       WEB_URL: "http://web.test",
+      MEDHA_EMAIL_WEBHOOK_SECRET: "medha-hook-secret-0123456789",
       VOICE_WAIT_MS: "0",
       WORKFLOW_CHUNK_MS: "1000",
       OPS_API_TOKEN: "test-ops-token-0123456789abcdef0123456789",

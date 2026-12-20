@@ -162,6 +162,18 @@ keyword-only.
   Customer messages are answered by the live Worker bound to WhatsApp with a customer-safe prompt
   and tool set. `handoff_to_human` moves the conversation to the Inbox; while a teammate has it,
   customer messages go to the Inbox and replies from the Inbox are delivered on WhatsApp.
+- **Medha's email:** every workspace gets `medha@<workspace slug>.<MEDHA_EMAIL_DOMAIN>` (or
+  `medha+<slug>@<domain>`; `GET /v1/medha-email`). Point an inbound provider (Postmark, SendGrid
+  Inbound Parse, Mailgun) for that domain at `/v1/hooks/medha-email/<MEDHA_EMAIL_WEBHOOK_SECRET>`.
+  Members who email or CC Medha get a conversation run as them (same subject = same thread);
+  people on the workspace's allow-list can too, limited to company domains unless "company only"
+  is off. Medha replies by email from its address, and anything it sends to people outside the
+  company waits for approval unless the workspace turns that off. `POST /v1/medha-email/test`
+  runs the same pipeline from the signed-in person.
+- **Integration kill switch:** `POST /v1/connections/pause-all {reason}` stops Medha and every
+  Worker from using any connected app, MCP server or custom API (enforced in the tool gateway;
+  chat channels keep working) until `POST /v1/connections/resume-all`. Both are audited and notify
+  admins; `GET /v1/connections/pause` shows the state.
 
 ### Payments and sign-in
 
