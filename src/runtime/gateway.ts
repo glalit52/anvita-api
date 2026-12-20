@@ -1,8 +1,9 @@
+import { assertIntegrationAllowed } from "../services/controls.js";
 import { and, eq, sql } from "drizzle-orm";
 import { appById, SYSTEM_APPS } from "../catalog/index.js";
 import { parseCredentials } from "../connectors/index.js";
 import { db } from "../db/client.js";
-import { approvals, connections, runs, runSteps, workers, workspaces } from "../db/schema.js";
+import { approvals, connections, runs, runSteps, threads, workers, workspaces } from "../db/schema.js";
 import { newId } from "../lib/ids.js";
 import { audit } from "../services/audit.js";
 import { charge } from "../services/credits.js";
@@ -53,6 +54,12 @@ export type PolicyOutcome =
   | { kind: "declined"; status: "rejected" | "expired"; by: string | null }
   | { kind: "waiting"; approvalId: string; created: boolean };
 
+async function medhaEmailNeedsApproval(run: Run) {
+  if (!run.threadId) return false;
+  const [row] = await db.select({ ref: threads.externalRef, settings: workspaces.settings }).from(threads).innerJoin(workspaces, eq(workspaces.id, threads.workspaceId)).where(eq(threads.id, run.threadId));
+  return !!row?.ref?.startsWith("medha:") && (row.settings as Record<string, unknown>)["medhaEmail.replyExternalNeedsApproval"] !== false;
+}
+
 /**
  * Policy and approval for one call, keyed by `callId` (the model's tool_use id, or a workflow
  * step id) so a resumed run finds the approval it created before.
@@ -70,6 +77,11 @@ export async function policyGate(run: Run, tool: ToolDef, input: Record<string, 
   // Regulated-data mode: nothing leaves Anvita without a person looking at it first.
   if (decision.effect === "allow" && tool.sideEffect === "external" && (await securityPolicy(run.workspaceId)).regulated) {
     decision = { effect: "approve", reason: "Regulated-data mode: a person reviews everything sent outside Anvita", approvers: "Admin" };
+  }
+  // Medha email: when someone emailed Medha, anything Medha sends to people outside the company
+  // waits for them to approve it (Settings → Channels → Medha email).
+  if (decision.effect === "allow" && tool.sideEffect === "external" && Number((facts as Record<string, unknown>).external_recipients ?? 0) > 0 && (await medhaEmailNeedsApproval(run))) {
+    decision = { effect: "approve", reason: "Medha email: replies to people outside your company need approval", approvers: "Requester" };
   }
   if (decision.effect === "deny") {
     await audit({ workspaceId: run.workspaceId, actor: ctx.actor.name, actorType: ctx.actor.type, action: "policy.denied", target: `${tool.action} · ${decision.policyName ?? "default"}`, payload: { runId: run.id } });
@@ -152,6 +164,7 @@ export function nextSeq() {
 export async function executeTool(run: Run, tool: ToolDef, input: Record<string, unknown>, ctx: ToolContext, seq: number, channel?: string): Promise<ToolResult & { durationMs: number; credits: number }> {
   const started = Date.now();
   try {
+    await assertIntegrationAllowed(run.workspaceId, tool);
     const res = await tool.execute(input, ctx);
     const credits = res.credits ?? 1;
     await charge(run.workspaceId, credits, { type: "run", id: run.id }, { tool: tool.action });
@@ -171,6 +184,7 @@ export async function executeTool(run: Run, tool: ToolDef, input: Record<string,
  * anything needing a connection or a human approval fails with an explanation instead of parking.
  */
 export async function invokeImmediately(run: Run, tool: ToolDef, input: Record<string, unknown>): Promise<ToolResult> {
+  await assertIntegrationAllowed(run.workspaceId, tool);
   const connection = await resolveConnection(run, tool);
   if (connection === "missing") throw new Error(`${appName(tool.appId)} isn't connected. Connect it on the Integrations page, then run this again.`);
   const ctx = await toolContext(run, connection);

@@ -53,7 +53,7 @@ By area (all optional; features stay off until set). See `.env.example` for the 
 | Channels | `SLACK_SIGNING_SECRET`; WhatsApp, Teams, email and voice are configured per workspace |
 | Browser push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` |
 | Workflows | `WORKFLOW_CHUNK_MS`, `WORKFLOW_MAX_STEPS`, `WORKFLOW_MAX_ACTIVE_MINUTES`, `WORKFLOW_MAX_DAYS` |
-| Platform console | `PLATFORM_ADMIN_EMAILS` (first super admins), `PLATFORM_REQUIRE_MFA` (default `true`) |
+| Anvita console | `OPS_API_TOKEN` (shared with the console API), `OPS_ALLOWED_IPS` (the console API's addresses) |
 | Observability | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `METRICS_TOKEN` |
 
 ### Provider webhooks to register

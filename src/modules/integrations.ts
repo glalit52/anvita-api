@@ -1,3 +1,7 @@
+import { assertFlag, forgetControls, INTEGRATION_PAUSE_KEYS, integrationsPaused } from "../services/controls.js";
+import { notify } from "../services/notifications.js";
+import { workspaces } from "../db/schema.js";
+import { sql as dsql } from "drizzle-orm";
 import { and, asc, eq } from "drizzle-orm";
 import { assertFeature } from "../services/plans.js";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
@@ -54,6 +58,41 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
           };
         }),
     };
+  });
+
+  // ─── Integration kill switch: stop Medha and every Worker from using any connected app ───
+  // For incidents (a leaked token, a breached provider). Enforced in the tool gateway; Slack,
+  // Teams and other channels keep working so people can still talk to Medha.
+
+  app.get("/connections/pause", { preHandler: app.authorize("workspace:read"), schema: { tags } }, async (req) => {
+    const p = await integrationsPaused(auth(req).workspaceId);
+    return { paused: !!p, since: p?.since ?? null, reason: p?.reason ?? null, by: p?.by ?? null };
+  });
+
+  app.post("/connections/pause-all", { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({ reason: z.string().trim().min(3, "Say why (at least 3 characters)").max(300) }) } }, async (req) => {
+    const a = auth(req);
+    const current = await integrationsPaused(a.workspaceId);
+    if (current) return { paused: true, since: current.since, reason: current.reason, by: current.by };
+    const since = new Date().toISOString();
+    const patch = { "integrations.killSwitch": since, "integrations.killSwitchReason": req.body.reason, "integrations.killSwitchBy": a.userName };
+    await db.update(workspaces).set({ settings: dsql`${workspaces.settings} || ${JSON.stringify(patch)}::jsonb` }).where(eq(workspaces.id, a.workspaceId));
+    forgetControls();
+    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "integrations.kill_switch.engaged", target: req.body.reason, ip: req.ip });
+    await notify({ workspaceId: a.workspaceId, appId: "anvita", title: `${a.userName} paused every connected app: ${req.body.reason}`, meta: "Medha and Workers can't use integrations until an admin resumes them", href: "/integrations", minRole: "admin" }).catch(() => {});
+    await publish({ workspaceId: a.workspaceId, type: "workspace.settings", data: patch });
+    return { paused: true, since, reason: req.body.reason, by: a.userName };
+  });
+
+  app.post("/connections/resume-all", { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({}).passthrough().default({}) } }, async (req) => {
+    const a = auth(req);
+    const current = await integrationsPaused(a.workspaceId);
+    if (!current) return { paused: false };
+    await db.update(workspaces).set({ settings: dsql`${workspaces.settings} - ${INTEGRATION_PAUSE_KEYS[0]}::text - ${INTEGRATION_PAUSE_KEYS[1]}::text - ${INTEGRATION_PAUSE_KEYS[2]}::text` }).where(eq(workspaces.id, a.workspaceId));
+    forgetControls();
+    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "integrations.kill_switch.released", target: `paused since ${current.since}`, ip: req.ip });
+    await notify({ workspaceId: a.workspaceId, appId: "anvita", title: `${a.userName} resumed every connected app`, meta: current.reason ? `Paused for: ${current.reason}` : undefined, href: "/integrations", minRole: "admin" }).catch(() => {});
+    await publish({ workspaceId: a.workspaceId, type: "workspace.settings", data: Object.fromEntries(INTEGRATION_PAUSE_KEYS.map((k) => [k, ""])) });
+    return { paused: false };
   });
 
   app.get("/connections", { preHandler: app.authorize("workspace:read"), schema: { tags } }, async (req) => {
@@ -163,6 +202,7 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
     async (req, reply) => {
       const a = auth(req);
       await assertFeature(a.workspaceId, "mcp");
+      await assertFlag(a.workspaceId, "mcp_servers", "MCP servers");
       if (req.body.auth === "oauth" && !req.body.token) throw badRequest("Paste an access token for this server (interactive MCP OAuth isn't supported yet)");
       const found = await discover(req.body.url, req.body.token ?? null);
       const [row] = await db.insert(mcpServers).values({ id: newId("mcp"), workspaceId: a.workspaceId, name: req.body.name, url: req.body.url, auth: req.body.auth, tokenEnc: req.body.token ? encrypt(req.body.token) : null, ...found }).returning();
