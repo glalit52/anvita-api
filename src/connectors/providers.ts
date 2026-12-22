@@ -154,7 +154,7 @@ export const CONNECTORS: AppConnector[] = [
 
   {
     appId: "tally",
-    // Tally Prime's XML server runs on-prem (port 9000). Expose it to Sakha through a secure tunnel or the Tally gateway.
+    // Tally Prime's XML server runs on-prem (port 9000). Expose it to Medha through a secure tunnel or the Tally gateway.
     apiKey: {
       fields: [
         { key: "url", label: "Tally gateway URL", placeholder: "https://tally.kesarfoods.in" },
@@ -231,7 +231,7 @@ export const CONNECTORS: AppConnector[] = [
   {
     appId: "postgres",
     // Read-only SQL over a direct connection (use a read-only role). The URL never reaches the model.
-    apiKey: { fields: [{ key: "dsn", label: "Connection URL", secret: true, placeholder: "postgres://readonly:…@db.example.com:5432/app?sslmode=require" }], help: "Create a read-only database role and paste its connection URL. Sakha runs SELECT queries in read-only transactions with a timeout." },
+    apiKey: { fields: [{ key: "dsn", label: "Connection URL", secret: true, placeholder: "postgres://readonly:…@db.example.com:5432/app?sslmode=require" }], help: "Create a read-only database role and paste its connection URL. Medha runs SELECT queries in read-only transactions with a timeout." },
     headers: () => ({}),
     test: async (_call, get) => {
       const { pgQuery } = await import("./drivers/data.js");

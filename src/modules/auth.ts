@@ -197,7 +197,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     if (!u) {
       if (!config.SIGNUP_ENABLED) {
         const [invited] = await db.select().from(memberships).where(and(eq(memberships.email, id.email), eq(memberships.status, "invited")));
-        if (!invited) return fail("No Sakha account for this email — ask an admin for an invite");
+        if (!invited) return fail("No Medha account for this email — ask an admin for an invite");
       }
       const userId = newId("usr");
       [u] = await db.insert(users).values({ id: userId, email: id.email, name: id.name, lastActiveAt: new Date() }).returning();

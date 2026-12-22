@@ -26,7 +26,7 @@ const GROWTH: Feature[] = ["customApis", "mcp", "piiRedaction", "dataRetention"]
 const BUSINESS: Feature[] = [...GROWTH, "saml", "scim", "ipAllowlist", "auditExport"];
 
 export const PLANS: Plan[] = [
-  { id: "starter", name: "Starter", description: "Try Sakha with a small team", price: 0, credits: 2_000, limits: { members: 3, workers: 3, connections: 5 }, features: [] },
+  { id: "starter", name: "Starter", description: "Try Medha with a small team", price: 0, credits: 2_000, limits: { members: 3, workers: 3, connections: 5 }, features: [] },
   { id: "growth", name: "Growth", description: "For teams automating their first workflows", price: 4_999, credits: 50_000, limits: { members: 15, workers: 25, connections: 25 }, features: GROWTH },
   { id: "business", name: "Business", description: "Company-wide AI Workers with SSO and governance", price: 19_999, credits: 250_000, limits: { members: 100, workers: null, connections: null }, features: BUSINESS },
   { id: "enterprise", name: "Enterprise", description: "Unlimited scale, dedicated support and custom terms", price: null, credits: 1_000_000, limits: { members: null, workers: null, connections: null }, features: [...BUSINESS, "dedicatedSupport"] },

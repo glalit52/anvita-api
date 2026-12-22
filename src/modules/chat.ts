@@ -84,7 +84,7 @@ export async function startAgentRun(a: AuthContext, threadId: string, body: { te
   const runId = newId("run");
   const now = Date.now();
   const userMsg = { id: newId("msg"), workspaceId: a.workspaceId, threadId: thread.id, role: "user" as const, author: a.userName, authorId: a.userId, runId, createdAt: new Date(now), blocks: [{ type: "text", text: body.text }, ...files.map((f) => ({ type: "artifact", artifact: { id: f.id, kind: f.kind, title: f.title, subtitle: f.subtitle ?? undefined, size: `${Math.max(1, Math.round(f.sizeBytes / 1024))} KB` } }))] };
-  const asstMsg = { id: newId("msg"), workspaceId: a.workspaceId, threadId: thread.id, role: "assistant" as const, author: opts.workerId ? ((await db.select({ name: workers.name }).from(workers).where(eq(workers.id, opts.workerId)))[0]?.name ?? "Sakha") : "Sakha", runId, streaming: true, createdAt: new Date(now + 1), blocks: [] };
+  const asstMsg = { id: newId("msg"), workspaceId: a.workspaceId, threadId: thread.id, role: "assistant" as const, author: opts.workerId ? ((await db.select({ name: workers.name }).from(workers).where(eq(workers.id, opts.workerId)))[0]?.name ?? "Medha") : "Medha", runId, streaming: true, createdAt: new Date(now + 1), blocks: [] };
 
   const result = await db.transaction(async (tx) => {
     const [um] = await tx.insert(messages).values(userMsg).returning();

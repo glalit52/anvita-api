@@ -79,7 +79,7 @@ export const TOOLS: ToolDef[] = [
     action: "memory.read",
     appId: "anvita",
     kind: "kb",
-    description: "Look up what Sakha has learned about this workspace (facts, preferences, glossary, people, processes).",
+    description: "Look up what Medha has learned about this workspace (facts, preferences, glossary, people, processes).",
     inputSchema: { type: "object", properties: { query: str("Keywords") }, required: ["query"] },
     sideEffect: "none",
     needsConnection: false,
@@ -253,7 +253,7 @@ export const TOOLS: ToolDef[] = [
   readTool({ name: "freshdesk_tickets_search", action: "freshdesk.tickets.search", appId: "freshdesk", label: "Searched Freshdesk tickets", description: "Search Freshdesk tickets (Freshdesk query syntax, e.g. status:2).", properties: { query: str("Query") }, summary: (o) => `${o.total ?? 0} tickets` }),
   readTool({ name: "intercom_conversations_search", action: "intercom.conversations.search", appId: "intercom", label: "Searched Intercom conversations", description: "List Intercom conversations by state.", properties: { state: { type: "string", enum: ["open", "closed", "snoozed"] } }, summary: (o) => `${o.total ?? 0} conversations` }),
   readTool({ name: "mailchimp_campaigns", action: "mailchimp.campaigns.list", appId: "mailchimp", label: "Fetched Mailchimp campaigns", description: "Recent Mailchimp campaigns with open and click rates.", properties: {}, summary: (o) => `${n(o.campaigns)} campaigns` }),
-  readTool({ name: "notion_search", action: "notion.search", appId: "notion", label: "Searched Notion", description: "Search Notion pages and databases shared with Sakha.", properties: { query: str("Words to find") }, required: ["query"], summary: (o) => `${n(o.results)} pages` }),
+  readTool({ name: "notion_search", action: "notion.search", appId: "notion", label: "Searched Notion", description: "Search Notion pages and databases shared with Medha.", properties: { query: str("Words to find") }, required: ["query"], summary: (o) => `${n(o.results)} pages` }),
   readTool({ name: "github_issues_search", action: "github.issues.search", appId: "github", label: "Searched GitHub", description: "Search GitHub issues and PRs (GitHub search syntax, e.g. 'repo:org/app is:open label:bug').", properties: { query: str("Search query") }, required: ["query"], summary: (o) => `${o.total ?? 0} results` }),
   readTool({
     name: "github_pr_review_queue", action: "github.pulls.review_queue", appId: "github", label: "Listed GitHub pull requests",

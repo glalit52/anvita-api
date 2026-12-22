@@ -35,7 +35,7 @@ describe("two-step verification and sessions", () => {
     expect((await api.patch("/v1/workspace/settings", { "security.mfa": true })).status).toBe(400);
 
     const setup = (await api.post("/v1/me/mfa/setup")).body;
-    expect(setup.otpauthUrl).toMatch(/^otpauth:\/\/totp\/Sakha/);
+    expect(setup.otpauthUrl).toMatch(/^otpauth:\/\/totp\/Medha/);
     expect((await api.post("/v1/me/mfa/enable", { code: "000000" })).status).toBe(400);
     const enabled = (await api.post("/v1/me/mfa/enable", { code: totpCode(setup.secret) })).body;
     expect(enabled.recoveryCodes).toHaveLength(8);

@@ -117,7 +117,7 @@ export const governanceRoutes: FastifyPluginAsyncZod = async (app) => {
     const a = auth(req);
     const w = assertFound((await db.select().from(webhooks).where(and(eq(webhooks.id, req.params.id), eq(webhooks.workspaceId, a.workspaceId))))[0], "Webhook");
     const id = newId("whd");
-    await db.insert(webhookDeliveries).values({ id, webhookId: w.id, workspaceId: a.workspaceId, event: "ping", payload: { id, type: "ping", createdAt: new Date().toISOString(), workspaceId: a.workspaceId, data: { message: "Hello from Sakha" } } });
+    await db.insert(webhookDeliveries).values({ id, webhookId: w.id, workspaceId: a.workspaceId, event: "ping", payload: { id, type: "ping", createdAt: new Date().toISOString(), workspaceId: a.workspaceId, data: { message: "Hello from Medha" } } });
     await enqueue("webhook.deliver", { deliveryId: id }, { maxAttempts: 1 });
     return reply.status(202).send({ deliveryId: id });
   });

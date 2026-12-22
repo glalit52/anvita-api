@@ -13,7 +13,7 @@ import { workspaces } from "../db/schema.js";
  *  - security.piiRedaction  mask Aadhaar, PAN, phone, card and bank numbers in run logs and audit
  *  - security.domainCapture new sign-ups from the workspace's domains join it as members
  *  - compliance.mode        "healthcare" or "regulated": regulated-data mode. PII redaction is always
- *                           on, every action that sends data outside Sakha needs a human approval,
+ *                           on, every action that sends data outside Medha needs a human approval,
  *                           and web search is off (unless compliance.allowWeb is true)
  */
 
@@ -165,7 +165,7 @@ export function verifyTotp(secret: string, code: string, at = Date.now()): boole
   return [-1, 0, 1].some((d) => totpCode(secret, at + d * 30_000) === c);
 }
 
-export const otpauthUrl = (secret: string, email: string) => `otpauth://totp/${encodeURIComponent(`Sakha:${email}`)}?secret=${secret}&issuer=Sakha&algorithm=SHA1&digits=6&period=30`;
+export const otpauthUrl = (secret: string, email: string) => `otpauth://totp/${encodeURIComponent(`Medha:${email}`)}?secret=${secret}&issuer=Medha&algorithm=SHA1&digits=6&period=30`;
 
 export const newRecoveryCodes = () => Array.from({ length: 8 }, () => randomBytes(5).toString("hex").replace(/(.{5})/, "$1-"));
 

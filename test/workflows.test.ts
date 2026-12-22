@@ -105,7 +105,7 @@ describe("workflow engine", () => {
       id: "thread", title: "Weekly summary", channel: "web", updatedAt: "",
       messages: [
         { id: "request", time: "", author: "Owner", role: "user", blocks: [{ type: "text", text: "Summarize both reads." }] },
-        { id: "answer", time: "", author: "Sakha", role: "assistant", blocks: [
+        { id: "answer", time: "", author: "Medha", role: "assistant", blocks: [
           { type: "steps", steps: ["slack", "github"].map(appId => ({ id: appId, kind: "tool", label: appId, appId, status: "done" })) },
           ...(approval ? [{ type: "approval" as const, approvalId: "original" }] : []),
         ] },

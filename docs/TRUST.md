@@ -1,6 +1,6 @@
-# Sakha by Anvita — Security, privacy and compliance
+# Medha by Anvita — Security, privacy and compliance
 
-This guide describes Sakha’s application controls. Teams can review their workspace configuration in **Settings → Security** and use the controls below when assessing a particular deployment. Formal audit evidence and contractual commitments for that deployment require separate verification.
+This guide describes Medha’s application controls. Teams can review their workspace configuration in **Settings → Security** and use the controls below when assessing a particular deployment. Formal audit evidence and contractual commitments for that deployment require separate verification.
 
 ## Data isolation
 
@@ -38,13 +38,13 @@ turns it on. While it's on:
 | Control | Behaviour |
 |---|---|
 | PII redaction | Always on: Aadhaar, PAN, phone, card and bank numbers are masked in run logs and the audit log; can't be switched off. |
-| Outbound actions | Everything that leaves Sakha (email, messages, calendar invites, tickets in other systems…) waits for an admin's approval, even when a policy would allow it. |
+| Outbound actions | Everything that leaves Medha (email, messages, calendar invites, tickets in other systems…) waits for an admin's approval, even when a policy would allow it. |
 | Web search | Off, so prompts that may hold patient data aren't sent to a search engine (re-enable with `compliance.allowWeb`). |
-| Healthcare employees | Draft and route only: no diagnosis, no prescribing, emergencies escalated to people. PHI-redaction, ICD-10 and claim-checklist tools are rule-based and run inside Sakha. |
+| Healthcare employees | Draft and route only: no diagnosis, no prescribing, emergencies escalated to people. PHI-redaction, ICD-10 and claim-checklist tools are rule-based and run inside Medha. |
 | Posture report | `GET /v1/workspace/compliance` (and the Security page) lists which recommended controls are on: 2-step, SSO, retention, session limit, IP allowlist. |
 
 Customers remain responsible for their own legal basis for processing, signing a BAA/DPA where
-their law requires one, and deciding which data they bring into Sakha.
+their law requires one, and deciding which data they bring into Medha.
 
 ## Retention and deletion
 

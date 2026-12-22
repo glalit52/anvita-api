@@ -59,7 +59,7 @@ export async function buildApp(opts: { logger?: boolean | object } = {}): Promis
 
   await app.register(swagger, {
     openapi: {
-      info: { title: "Sakha API", version: "1.0.0", description: "REST API for the Sakha Workers platform. Authenticate with a user access token or an `anv_live_…` API key as a Bearer token." },
+      info: { title: "Medha API", version: "1.0.0", description: "REST API for the Medha Workers platform. Authenticate with a user access token or an `anv_live_…` API key as a Bearer token." },
       servers: [{ url: config.PUBLIC_URL }],
       components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
       security: [{ bearer: [] }],

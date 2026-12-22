@@ -34,6 +34,6 @@ export const apps: AppDef[] = [
   { id: "postgres", name: "PostgreSQL", category: "Data", color: "#336791", glyph: "PG", description: "Query your databases (read-only)", provider: "mcp" },
   { id: "bigquery", name: "BigQuery", category: "Data", color: "#4386FA", glyph: "BQ", description: "Run SQL on your warehouse", provider: "native" },
   { id: "web", name: "Web browser", category: "Data", color: "#6B7280", glyph: "◎", description: "Search and read the web", provider: "native" },
-  { id: "sandbox", name: "Sakha Computer", category: "Data", color: "#5B4CF0", glyph: "⌘", description: "Runs code, builds files and apps", provider: "native" },
+  { id: "sandbox", name: "Medha Computer", category: "Data", color: "#5B4CF0", glyph: "⌘", description: "Runs code, builds files and apps", provider: "native" },
   { id: "delhivery", name: "Delhivery", category: "Commerce", color: "#E12229", glyph: "D", description: "Shipments, tracking and RTO", provider: "mcp" },
 ];

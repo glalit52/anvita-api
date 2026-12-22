@@ -174,7 +174,7 @@ async function sendWhatsAppApproval(conn: NonNullable<Awaited<ReturnType<typeof 
       interactive: {
         type: "button",
         body: { text: [`*Approval needed:* ${a.title}`, a.reason, ...previewLines(a)].join("\n").slice(0, 1000) },
-        footer: { text: `${a.requestedBy.name} · Sakha` },
+        footer: { text: `${a.requestedBy.name} · Medha` },
         action: { buttons: [{ type: "reply", reply: { id: `apr:${a.id}:approved`, title: "Approve" } }, { type: "reply", reply: { id: `apr:${a.id}:rejected`, title: "Reject" } }] },
       },
     },
@@ -239,7 +239,7 @@ export async function alertApprovers(approvalId: string) {
     }
   }
   await db.update(approvals).set({ alerts }).where(eq(approvals.id, a.id));
-  if (failures.length) await audit({ workspaceId: a.workspaceId, actor: "Sakha", actorType: "system", action: "approval.alert_failed", target: a.title, payload: { failures: failures.slice(0, 10) } });
+  if (failures.length) await audit({ workspaceId: a.workspaceId, actor: "Medha", actorType: "system", action: "approval.alert_failed", target: a.title, payload: { failures: failures.slice(0, 10) } });
 }
 
 /** Job: once decided (or expired), replace the buttons on every Slack card with the outcome. */

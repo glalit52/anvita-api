@@ -759,7 +759,7 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
 
 /**
  * Inbound channels a workspace exposes: a website chat widget, an inbound email address, a phone
- * number (voice provider) or a Microsoft Teams bot. Each routes to a Worker (or Sakha). `key` is
+ * number (voice provider) or a Microsoft Teams bot. Each routes to a Worker (or Medha). `key` is
  * the public id used in widget embeds and webhook URLs; secrets live encrypted in `secretEnc`.
  */
 export const channelEndpoints = pgTable("channel_endpoints", {
@@ -780,7 +780,7 @@ export const channelEndpoints = pgTable("channel_endpoints", {
 
 // ─── Platform (operator) administration ────────────────────────────────────────
 
-/** Sakha staff who operate the platform. Never visible to tenants. */
+/** Medha staff who operate the platform. Never visible to tenants. */
 export const platformStaff = pgTable("platform_staff", {
   userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
   role: text("role").$type<"superadmin" | "support" | "billing">().notNull(),
@@ -831,7 +831,7 @@ export const announcements = pgTable("announcements", {
   createdAt: createdAt(),
 });
 
-/** Proactive suggestions: recurring requests Sakha noticed in chat that a Worker could take over. */
+/** Proactive suggestions: recurring requests Medha noticed in chat that a Worker could take over. */
 export const automationSuggestions = pgTable("automation_suggestions", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),

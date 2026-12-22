@@ -95,7 +95,7 @@ async function resolve(req: FastifyRequest, requireWorkspace: boolean): Promise<
   // Read-only support sessions (platform staff with an approved grant).
   {
     const sup = await readSupportToken(token);
-    if (sup) return { userId: sup.staffUserId, userName: `Sakha Support · ${sup.staffName}`, email: sup.staffEmail, workspaceId: sup.workspaceId, role: "viewer", support: { grantId: sup.grantId, staffUserId: sup.staffUserId } };
+    if (sup) return { userId: sup.staffUserId, userName: `Medha Support · ${sup.staffName}`, email: sup.staffEmail, workspaceId: sup.workspaceId, role: "viewer", support: { grantId: sup.grantId, staffUserId: sup.staffUserId } };
   }
 
   const claims = await verifyAccessToken(token);

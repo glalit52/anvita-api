@@ -1,8 +1,8 @@
-# Start Sakha and verify the first workspace
+# Start Medha and verify the first workspace
 
 Use the TypeScript backend in this checkout and the Next.js app in the sibling anvita-ai-workers-frontend/apps/web directory. Install Node 22+, npm and Docker with Compose, or supply an existing PostgreSQL 16 database with pgvector support. Use a fresh database for a new installation.
 
-For product scope, roles and example workflows, read the [Sakha product guide](PRODUCT.md).
+For product scope, roles and example workflows, read the [Medha product guide](PRODUCT.md).
 
 ## Configure the backend
 
@@ -37,7 +37,7 @@ For code execution, build the sandbox image with `docker build -t anvita-sandbox
 
 1. Open http://localhost:3000/login?mode=signup. Create an owner and workspace. Sign out and sign back in to verify persistence.
 2. In Integrations, select the app your task needs. The setup guide lists its required fields, provider permissions and console link. For OAuth, register the exact callback `<PUBLIC_URL>/v1/oauth/callback`, set the provider client ID and secret listed in .env.example on the server and restart. For a token-based connector, enter the token and requested account fields in the workspace. Run the connection test and check the returned account and health.
-3. For a read-only check, connect GitHub with access to a repository containing a known issue. Ask Sakha to find that issue using its repository and title. Compare the returned issue number and URL with GitHub. Check the connector step and final status in the run. A newly connected but empty repository can legitimately return zero matches.
+3. For a read-only check, connect GitHub with access to a repository containing a known issue. Ask Medha to find that issue using its repository and title. Compare the returned issue number and URL with GitHub. Check the connector step and final status in the run. A newly connected but empty repository can legitimately return zero matches.
 4. Save the successful task as a Worker, review its trigger and allowed actions, run it manually, and inspect its trace. For approval testing use a dedicated provider account and an approval policy on a write action. Reject the request and verify the provider stayed unchanged. Approve a separate authorized request and verify both the provider record and audit event.
 5. If a run stays queued, check that the worker is running against the same database. For waiting_auth, reconnect the named app. For waiting_approval, open Approvals as an authorized approver. If the UI cannot load the workspace, check /readyz, the API origin, CORS and the browser request status.
 
@@ -63,16 +63,16 @@ Use an externally reachable HTTPS API origin for inbound messages and a reachabl
 
 1. In the Slack app configuration, register the OAuth callback `<PUBLIC_URL>/v1/oauth/callback` if using OAuth. Set `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` on the backend. A workspace can alternatively connect with an installed bot token through Integrations.
 2. Set `SLACK_SIGNING_SECRET` on the backend for incoming events and interactive actions. Restart the API and worker after changing environment variables.
-3. Enable Event Subscriptions at `<PUBLIC_URL>/v1/hooks/slack/events` and subscribe to the bot events `app_mention` and `message.im`. Enable Interactivity at `<PUBLIC_URL>/v1/hooks/slack/interactive`. Configure the permissions shown in Sakha’s Slack setup guide, enable messaging on the app’s Messages tab for DMs, and reinstall the app after scope changes. [Slack HTTP event setup](https://docs.slack.dev/apis/events-api/using-http-request-urls/)
-4. Connect the installation under Integrations → Slack, invite the bot to a test channel and mention it. Verify its reply in the same thread and the corresponding run in Sakha. Test a DM separately. For approval buttons, use a Slack identity whose email matches an authorized workspace approver.
+3. Enable Event Subscriptions at `<PUBLIC_URL>/v1/hooks/slack/events` and subscribe to the bot events `app_mention` and `message.im`. Enable Interactivity at `<PUBLIC_URL>/v1/hooks/slack/interactive`. Configure the permissions shown in Medha’s Slack setup guide, enable messaging on the app’s Messages tab for DMs, and reinstall the app after scope changes. [Slack HTTP event setup](https://docs.slack.dev/apis/events-api/using-http-request-urls/)
+4. Connect the installation under Integrations → Slack, invite the bot to a test channel and mention it. Verify its reply in the same thread and the corresponding run in Medha. Test a DM separately. For approval buttons, use a Slack identity whose email matches an authorized workspace approver.
 
 ### Microsoft Teams
 
 1. For workers to list channels and post through Microsoft Graph, configure `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`, register the OAuth callback above and connect Microsoft Teams in Integrations. Grant the requested delegated permissions in the target tenant.
-2. For conversations with Sakha inside Teams, register an Azure Bot with the Teams channel enabled. In Sakha Settings → Channels create a Teams endpoint using its Microsoft app ID, client secret and tenant ID. Copy Sakha’s generated messaging endpoint into the Azure Bot configuration. Install a Teams app referencing that bot ID with the personal and team scopes you intend to use. [Microsoft Teams platform documentation](https://learn.microsoft.com/en-us/microsoftteams/platform/)
-3. Send a personal message and a channel mention. Verify that a reply arrives in each intended conversation and the run appears in the correct workspace. Test a Graph channel listing separately. Approve gated actions in Sakha’s Approvals view.
+2. For conversations with Medha inside Teams, register an Azure Bot with the Teams channel enabled. In Medha Settings → Channels create a Teams endpoint using its Microsoft app ID, client secret and tenant ID. Copy Medha’s generated messaging endpoint into the Azure Bot configuration. Install a Teams app referencing that bot ID with the personal and team scopes you intend to use. [Microsoft Teams platform documentation](https://learn.microsoft.com/en-us/microsoftteams/platform/)
+3. Send a personal message and a channel mention. Verify that a reply arrives in each intended conversation and the run appears in the correct workspace. Test a Graph channel listing separately. Approve gated actions in Medha’s Approvals view.
 
-For each additional connector you intend to ship, connect the target account and compare a read result with a known provider record. For a connector that writes, exercise an authorized test write and verify the result in the provider and Sakha’s run history. Record which actions and tenant were tested.
+For each additional connector you intend to ship, connect the target account and compare a read result with a known provider record. For a connector that writes, exercise an authorized test write and verify the result in the provider and Medha’s run history. Record which actions and tenant were tested.
 
 ## Verify without connecting a provider
 

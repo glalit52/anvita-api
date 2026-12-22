@@ -1,16 +1,16 @@
-# Sakha by Anvita
+# Medha by Anvita
 
-Sakha is a workspace for turning recurring business requests into AI-assisted workflows. A team describes the task, connects the business accounts it needs, decides which actions require review, and follows each execution in Worker Studio. Teams can start from the web app. Configured Slack and Microsoft Teams installations also let people work from their conversations.
+Medha is a workspace for turning recurring business requests into AI-assisted workflows. A team describes the task, connects the business accounts it needs, decides which actions require review, and follows each execution in Worker Studio. Teams can start from the web app. Configured Slack and Microsoft Teams installations also let people work from their conversations.
 
-## The problem Sakha solves
+## The problem Medha solves
 
 Consider a support lead who reviews escalations every morning. Each ticket requires someone to read the conversation, look up an internal policy, draft a response, and find the person authorized to send it. The same information gets copied across tools, and the next shift has to piece together what happened.
 
-In Sakha, the team can define those steps once. A worker retrieves the information its accounts can access, prepares a draft, and waits at the configured approval step. The reviewer makes the decision. The run records which steps finished, which are waiting, and where a failure occurred. The original ticketing system remains the place to confirm that the customer-facing update actually arrived.
+In Medha, the team can define those steps once. A worker retrieves the information its accounts can access, prepares a draft, and waits at the configured approval step. The reviewer makes the decision. The run records which steps finished, which are waiting, and where a failure occurred. The original ticketing system remains the place to confirm that the customer-facing update actually arrived.
 
 ## Who uses it
 
-| Person | Their work in Sakha |
+| Person | Their work in Medha |
 | --- | --- |
 | Team member | Ask a question, request a report, follow a result in chat, or start an existing worker. |
 | Workflow owner | Choose a template or blank workflow, define steps and trigger inputs, select tools, test and publish a version. |
@@ -42,7 +42,7 @@ These are workflow designs a team can configure. An enabled trigger, connected a
 
 ## A first pilot with a clear success condition
 
-Give an engineering lead a review queue for one repository. Connect GitHub with a fine-grained token scoped to that repository and grant pull-request read permission. In chat, ask Sakha to list open pull requests for the owner and repository, including requested reviewers. Compare a returned PR number, link and reviewer with GitHub. An empty repository should return an empty queue.
+Give an engineering lead a review queue for one repository. Connect GitHub with a fine-grained token scoped to that repository and grant pull-request read permission. In chat, ask Medha to list open pull requests for the owner and repository, including requested reviewers. Compare a returned PR number, link and reviewer with GitHub. An empty repository should return an empty queue.
 
 To make the task repeatable, put the GitHub review-queue action in a worker, set the repository inputs and run it manually. Inspect the run in Studio. Add a schedule and a Slack or Teams delivery step once the team has confirmed the result and destination. Useful pilot measures include time spent preparing the report, failed deliveries and how often a person corrects the result.
 
@@ -52,7 +52,7 @@ To make the task repeatable, put the GitHub review-queue action in a worker, set
 | --- | --- | --- |
 | Web workspace | Build and test workers, manage accounts, review approvals and inspect runs. | Reachable frontend, API, database and job runner. AI tasks also need funded model access. |
 | Slack | DMs, mentions, threaded replies and approval buttons for eligible approvers. | Installed Slack app, signed events, reachable callback and interactivity URLs. |
-| Microsoft Teams | Conversations with a bot. Workers can also list channels and send messages through Microsoft Graph. | The bot endpoint and Teams app installation handle conversation delivery. A separate Graph connection authorizes Graph actions. Use Sakha’s Approvals view for reviews. |
+| Microsoft Teams | Conversations with a bot. Workers can also list channels and send messages through Microsoft Graph. | The bot endpoint and Teams app installation handle conversation delivery. A separate Graph connection authorizes Graph actions. Use Medha’s Approvals view for reviews. |
 | Business applications | Workers call registered actions using their connected accounts. Internal services can expose actions through OpenAPI or MCP. | Provider credentials, granted scopes and supported actions for that specific workflow. |
 
 ## What deployment and ownership require
@@ -63,7 +63,7 @@ A local run or passing automated test establishes only the paths it exercised. B
 
 ## Further reading
 
-- [Install Sakha, configure channels and investigate runs](SETUP.md)
+- [Install Medha, configure channels and investigate runs](SETUP.md)
 - [API and runtime architecture](../README.md)
 - [Deployment and operations](DEPLOY.md)
 - [Security controls and trust documentation](TRUST.md)

@@ -75,7 +75,7 @@ const schema = z.object({
   SELLER_STATE_CODE: z.string().default("29"),
   /** SAC for SaaS / online information services. */
   INVOICE_SAC: z.string().default("998315"),
-  /** Signing secret of the Sakha Slack app (Events API). */
+  /** Signing secret of the Medha Slack app (Events API). */
   SLACK_SIGNING_SECRET: z.string().optional(),
   /** Web Push (VAPID). Generate with `npx web-push generate-vapid-keys`. Unset: browser push is off. */
   VAPID_PUBLIC_KEY: z.string().optional(),
@@ -115,7 +115,7 @@ const schema = z.object({
   SANDBOX_MEMORY_MB: z.coerce.number().int().default(1024),
   SANDBOX_CPUS: z.coerce.number().default(1),
   SANDBOX_MAX_CONCURRENCY: z.coerce.number().int().default(4),
-  EMAIL_FROM: z.string().default("Sakha <no-reply@anvita.ai>"),
+  EMAIL_FROM: z.string().default("Medha <no-reply@anvita.ai>"),
 });
 
 export type Config = z.infer<typeof schema>;

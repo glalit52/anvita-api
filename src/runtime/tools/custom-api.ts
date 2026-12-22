@@ -13,7 +13,7 @@ const RESPONSE_LIMIT = 40_000;
 export async function callCustomApi(api: Api, op: ApiOperation, input: Record<string, unknown>) {
   let path = op.path;
   const query = new URLSearchParams();
-  const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "Sakha/1.0" };
+  const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "Medha/1.0" };
   for (const p of op.params) {
     const v = input[p.name];
     if (v === undefined || v === null || v === "") {

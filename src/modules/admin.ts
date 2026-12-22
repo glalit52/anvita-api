@@ -21,7 +21,7 @@ import { activatePeriod, downgradeToStarter, getSubscription } from "../services
 import { createWorkspace } from "../services/workspace.js";
 
 /**
- * Platform operator console API (/v1/admin). Only Sakha staff, signed in with 2-step
+ * Platform operator console API (/v1/admin). Only Medha staff, signed in with 2-step
  * verification or SSO. Tenant content (chats, files, records) is never exposed here: support
  * staff see it only through a time-boxed, read-only support session the tenant approved.
  */
@@ -181,7 +181,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
       return wsId;
     });
     if (b.plan !== "business" || b.trialDays !== undefined) {
-      if (b.plan === "starter") await downgradeToStarter(id, "set by Sakha");
+      if (b.plan === "starter") await downgradeToStarter(id, "set by Medha");
       else if (b.trialDays) {
         const end = new Date(Date.now() + b.trialDays * DAY);
         await db.update(subscriptions).set({ plan: b.plan, status: "trialing", trialEndsAt: end, currentPeriodEnd: end, updatedAt: new Date() }).where(eq(subscriptions.workspaceId, id));
@@ -190,9 +190,9 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     }
     if (b.packs?.length) {
       const { installPack } = await import("../services/packs.js");
-      for (const p of b.packs) await installPack(id, p, { userId: null, name: "Sakha onboarding" }).catch(() => {});
+      for (const p of b.packs) await installPack(id, p, { userId: null, name: "Medha onboarding" }).catch(() => {});
     }
-    const emailSent = inviteLink ? await sendEmail({ to: b.ownerEmail, subject: `Your Sakha workspace “${b.name}” is ready`, text: `Hi ${b.ownerName},\n\nYour Sakha workspace “${b.name}” is ready. Accept your invite to set it up: ${inviteLink}\n\nThe link expires in 14 days.` }).catch(() => false) : false;
+    const emailSent = inviteLink ? await sendEmail({ to: b.ownerEmail, subject: `Your Medha workspace “${b.name}” is ready`, text: `Hi ${b.ownerName},\n\nYour Medha workspace “${b.name}” is ready. Accept your invite to set it up: ${inviteLink}\n\nThe link expires in 14 days.` }).catch(() => false) : false;
     await log(req, "tenant.created", { workspaceId: id, target: `${b.name} for ${b.ownerEmail}`, payload: { plan: b.plan, trialDays: b.trialDays, packs: b.packs } });
     return reply.status(201).send({ id, inviteLink, emailSent, existingUser: !!existing });
   });
@@ -205,7 +205,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     if ((b.plan || b.extendTrialDays) && !staffCan(s.role, "billing")) throw forbidden("Plan changes need the billing or super admin role");
     if (b.flags && s.role !== "superadmin") throw forbidden("Feature flags need the super admin role");
     if (b.plan) {
-      if (b.plan === "starter") await downgradeToStarter(ws.id, "changed by Sakha");
+      if (b.plan === "starter") await downgradeToStarter(ws.id, "changed by Medha");
       else await activatePeriod(ws.id, { plan: b.plan, interval: b.interval, provider: "manual", invoiceStatus: "due" });
     }
     if (b.extendTrialDays) {
@@ -217,7 +217,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     }
     if (b.flags || b.notes !== undefined) await db.update(workspaces).set({ ...(b.flags ? { platformFlags: { ...ws.platformFlags, ...b.flags } } : {}), ...(b.notes !== undefined ? { platformNotes: b.notes } : {}) }).where(eq(workspaces.id, ws.id));
     await log(req, "tenant.updated", { workspaceId: ws.id, target: ws.name, payload: b });
-    if (b.plan) await audit({ workspaceId: ws.id, actor: "Sakha", actorType: "system", action: "billing.plan_changed_by_anvita", target: planById[b.plan].name });
+    if (b.plan) await audit({ workspaceId: ws.id, actor: "Medha", actorType: "system", action: "billing.plan_changed_by_anvita", target: planById[b.plan].name });
     return { ok: true };
   });
 
@@ -225,7 +225,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     const [ws] = await db.select({ id: workspaces.id, name: workspaces.name }).from(workspaces).where(eq(workspaces.id, req.params.id));
     assertFound(ws, "Tenant");
     await grant(ws.id, req.body.credits, req.body.credits > 0 ? "adjustment" : "refund", { by: st(req).email, reason: req.body.reason, platform: true });
-    await audit({ workspaceId: ws.id, actor: "Sakha", actorType: "system", action: "billing.credits_adjusted", target: `${req.body.credits > 0 ? "+" : ""}${req.body.credits.toLocaleString("en-IN")} credits · ${req.body.reason}` });
+    await audit({ workspaceId: ws.id, actor: "Medha", actorType: "system", action: "billing.credits_adjusted", target: `${req.body.credits > 0 ? "+" : ""}${req.body.credits.toLocaleString("en-IN")} credits · ${req.body.reason}` });
     await log(req, "tenant.credits", { workspaceId: ws.id, target: ws.name, payload: req.body });
     return getBalance(ws.id);
   });
@@ -234,7 +234,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     const [ws] = await db.update(workspaces).set({ status: "suspended", statusReason: req.body.reason }).where(eq(workspaces.id, req.params.id)).returning();
     assertFound(ws, "Tenant");
     forgetWorkspaceStatus(ws.id);
-    await audit({ workspaceId: ws.id, actor: "Sakha", actorType: "system", action: "workspace.suspended", target: req.body.reason });
+    await audit({ workspaceId: ws.id, actor: "Medha", actorType: "system", action: "workspace.suspended", target: req.body.reason });
     await log(req, "tenant.suspended", { workspaceId: ws.id, target: ws.name, payload: req.body });
     return { status: ws.status };
   });
@@ -246,7 +246,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     // Runs held while suspended pick up again.
     const held = await db.select({ id: runs.id }).from(runs).where(and(eq(runs.workspaceId, ws.id), inArray(runs.status, ["queued", "running"])));
     for (const r of held) await enqueue("run.advance", { runId: r.id });
-    await audit({ workspaceId: ws.id, actor: "Sakha", actorType: "system", action: "workspace.reactivated", target: ws.name });
+    await audit({ workspaceId: ws.id, actor: "Medha", actorType: "system", action: "workspace.reactivated", target: ws.name });
     await log(req, "tenant.reactivated", { workspaceId: ws.id, target: ws.name, payload: { resumedRuns: held.length } });
     return { status: ws.status, resumedRuns: held.length };
   });
@@ -275,8 +275,8 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
       .insert(supportGrants)
       .values({ id: newId("sup"), workspaceId: ws.id, staffUserId: st(req).userId, staffName: st(req).name, reason: req.body.reason, hours: req.body.hours, status: auto ? "active" : "requested", decidedBy: auto ? "standing consent" : null, decidedAt: auto ? now : null, expiresAt: auto ? new Date(now.getTime() + req.body.hours * 3_600_000) : null })
       .returning();
-    await audit({ workspaceId: ws.id, actor: `Sakha Support · ${st(req).name}`, actorType: "system", action: auto ? "support.access_granted" : "support.access_requested", target: `${req.body.hours}h · ${req.body.reason}` });
-    if (!auto) await notify({ workspaceId: ws.id, appId: "anvita", title: `Sakha Support asks for ${req.body.hours}h read-only access: ${req.body.reason}`, meta: "Settings → Security → Support access", href: "/settings/security", minRole: "owner" });
+    await audit({ workspaceId: ws.id, actor: `Medha Support · ${st(req).name}`, actorType: "system", action: auto ? "support.access_granted" : "support.access_requested", target: `${req.body.hours}h · ${req.body.reason}` });
+    if (!auto) await notify({ workspaceId: ws.id, appId: "anvita", title: `Medha Support asks for ${req.body.hours}h read-only access: ${req.body.reason}`, meta: "Settings → Security → Support access", href: "/settings/security", minRole: "owner" });
     await log(req, auto ? "support.granted" : "support.requested", { workspaceId: ws.id, target: ws.name, payload: req.body });
     return reply.status(201).send({ id: g.id, status: g.status, expiresAt: g.expiresAt?.toISOString() ?? null });
   });
@@ -288,7 +288,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     if (g.staffUserId !== st(req).userId) throw forbidden("This grant was issued to someone else");
     if (g.status !== "active" || !g.expiresAt || g.expiresAt < new Date()) throw badRequest(g.status === "requested" ? "The workspace owner hasn't approved this yet" : "This grant isn't active");
     const token = await signSupportToken({ staffUserId: g.staffUserId, workspaceId: g.workspaceId, grantId: g.id, expiresAt: g.expiresAt });
-    await audit({ workspaceId: g.workspaceId, actor: `Sakha Support · ${st(req).name}`, actorType: "system", action: "support.session_started", target: g.reason });
+    await audit({ workspaceId: g.workspaceId, actor: `Medha Support · ${st(req).name}`, actorType: "system", action: "support.session_started", target: g.reason });
     await log(req, "support.session_started", { workspaceId: g.workspaceId, target: g.id });
     return { accessToken: token, workspaceId: g.workspaceId, expiresAt: g.expiresAt.toISOString(), readOnly: true };
   });
@@ -320,7 +320,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
     async (u, reason) => {
       await db.update(users).set({ mfaEnabled: false, totpSecretEnc: null, totpPendingEnc: null, recoveryCodes: [] }).where(eq(users.id, u.id));
       await revokeAllSessions(u.id);
-      await sendEmail({ to: u.email, subject: "Your Sakha 2-step verification was reset", text: `Hi ${u.name},\n\nSakha support reset 2-step verification on your account (${reason}). Sign in and set it up again. If you didn't ask for this, reply to this email right away.` }).catch(() => false);
+      await sendEmail({ to: u.email, subject: "Your Medha 2-step verification was reset", text: `Hi ${u.name},\n\nMedha support reset 2-step verification on your account (${reason}). Sign in and set it up again. If you didn't ask for this, reply to this email right away.` }).catch(() => false);
     },
     "user.mfa_reset",
   );
@@ -367,7 +367,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
   }));
   app.post("/admin/staff", { preHandler: requireStaff("superadmin"), schema: { tags, body: z.object({ email: z.string().trim().toLowerCase().email(), role: z.enum(["superadmin", "support", "billing"]) }) } }, async (req, reply) => {
     const [u] = await db.select().from(users).where(sql`lower(${users.email}) = ${req.body.email}`);
-    if (!u) throw badRequest("That person needs a Sakha account first");
+    if (!u) throw badRequest("That person needs a Medha account first");
     await db.insert(platformStaff).values({ userId: u.id, role: req.body.role, createdBy: st(req).email }).onConflictDoUpdate({ target: platformStaff.userId, set: { role: req.body.role } });
     await log(req, "staff.added", { target: `${u.email} as ${req.body.role}` });
     return reply.status(201).send({ userId: u.id, role: req.body.role });
@@ -391,7 +391,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
   });
 };
 
-/** The tenant side of support access: see, approve, deny and revoke Sakha support grants. */
+/** The tenant side of support access: see, approve, deny and revoke Medha support grants. */
 export const supportAccessRoutes: FastifyPluginAsyncZod = async (app) => {
   const tags = ["security"];
   app.get("/workspace/support-access", { preHandler: app.authorize("workspace:read"), schema: { tags } }, async (req) => {

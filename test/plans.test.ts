@@ -70,7 +70,7 @@ describe("plans", () => {
 
   it("subscribes through Razorpay; each charge renews the plan and issues one GST invoice", async () => {
     let subBody: any;
-    mock.get("https://api.razorpay.com").intercept({ path: "/v1/plans", method: "POST", body: raw => JSON.parse(raw).item.name === "Sakha Growth (monthly)" }).reply(200, { id: "plan_growth" }, json);
+    mock.get("https://api.razorpay.com").intercept({ path: "/v1/plans", method: "POST", body: raw => JSON.parse(raw).item.name === "Medha Growth (monthly)" }).reply(200, { id: "plan_growth" }, json);
     mock.get("https://api.razorpay.com").intercept({ path: "/v1/subscriptions", method: "POST" }).reply((o) => ((subBody = JSON.parse(String(o.body))), { statusCode: 200, data: { id: "sub_rzp1", short_url: "https://rzp.io/i/abc" }, responseOptions: json }));
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);

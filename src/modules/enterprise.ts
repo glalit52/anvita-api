@@ -279,7 +279,7 @@ const scimRoutes: FastifyPluginAsyncZod = async (app) => {
     changePassword: { supported: false },
     sort: { supported: false },
     etag: { supported: false },
-    authenticationSchemes: [{ type: "oauthbearertoken", name: "Bearer token", description: "Token from Sakha → Settings → Security → SCIM", primary: true }],
+    authenticationSchemes: [{ type: "oauthbearertoken", name: "Bearer token", description: "Token from Medha → Settings → Security → SCIM", primary: true }],
   }));
   app.get("/ResourceTypes", async () => ({
     schemas: [LIST],

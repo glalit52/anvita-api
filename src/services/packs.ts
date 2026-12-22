@@ -21,7 +21,7 @@ interface PackKb { name: string; description: string; starter?: { title: string;
 interface PackPolicy { name: string; appliesTo: string; condition: string; effect: "allow" | "approve" | "deny"; approvers: string | null; priority: number }
 export interface DepartmentPack { id: string; name: string; emoji: string; description: string; templates: string[]; knowledge: PackKb[]; policies: PackPolicy[]; settings?: Record<string, string | number | boolean>; notes?: string }
 
-const STARTER_NOTE = "Starter document from the Sakha pack — replace it with your company's own version.";
+const STARTER_NOTE = "Starter document from the Medha pack — replace it with your company's own version.";
 
 export const DEPARTMENT_PACKS: DepartmentPack[] = [
   {

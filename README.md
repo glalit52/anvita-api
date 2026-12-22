@@ -1,6 +1,6 @@
-# Sakha by Anvita — Backend
+# Medha by Anvita — Backend
 
-This repository contains the API and job runner for Sakha by Anvita. Start with the [Sakha product and use-case guide](docs/PRODUCT.md) for the audience, capabilities, examples and rollout requirements.
+This repository contains the API and job runner for Medha by Anvita. Start with the [Medha product and use-case guide](docs/PRODUCT.md) for the audience, capabilities, examples and rollout requirements.
 It provides workspace authentication, SSO (Google, Microsoft,
 SAML) and SCIM provisioning, chat with a Claude-powered agent that pulls data, runs code and takes
 governed actions, AI Workers that execute their Studio workflow graph step by step (versions,
@@ -278,4 +278,4 @@ Full guide: **[docs/DEPLOY.md](docs/DEPLOY.md)** — environments, variables, pr
 
 ### GitHub review queue
 
-In Integrations, connect GitHub with a fine-grained token scoped to the repositories Sakha should read. Grant **Pull requests** read permission. Ask Sakha to list the review queue for an owner and repository, or select `github.pulls.review_queue` in a tool step. The action returns links, draft status and requested reviewers and teams for up to 30 open pull requests per page. Use the optional `page` input for subsequent pages.
+In Integrations, connect GitHub with a fine-grained token scoped to the repositories Medha should read. Grant **Pull requests** read permission. Ask Medha to list the review queue for an owner and repository, or select `github.pulls.review_queue` in a tool step. The action returns links, draft status and requested reviewers and teams for up to 30 open pull requests per page. Use the optional `page` input for subsequent pages.

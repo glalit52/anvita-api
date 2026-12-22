@@ -47,7 +47,7 @@ export const approvalRoutes: FastifyPluginAsyncZod = async (app) => {
 };
 
 const page = (title: string, body: string) =>
-  `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,sans-serif;max-width:520px;margin:12vh auto;padding:0 20px;color:#111}button{font:inherit;padding:10px 20px;border-radius:8px;border:0;color:#fff;cursor:pointer}a{color:#5b4cf0}p{color:#444}</style></head><body>${body}</body></html>`;
+  `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Medha</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 48 48%27%3E%3Crect width=%2748%27 height=%2748%27 rx=%2713%27 fill=%27%23352965%27/%3E%3Cpath d=%27M12.5 35V16.5L24 28%27 fill=%27none%27 stroke=%27%23cfc2ff%27 stroke-width=%275.5%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3Cpath d=%27M24 28l11.5-11.5V35%27 fill=%27none%27 stroke=%27%23ffe2a1%27 stroke-width=%275.5%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3Ccircle cx=%2724%27 cy=%2712.5%27 r=%273%27 fill=%27%23ffe2a1%27/%3E%3C/svg%3E"><style>body{font-family:system-ui,sans-serif;max-width:520px;margin:12vh auto;padding:0 20px;color:#111}button{font:inherit;padding:10px 20px;border-radius:8px;border:0;color:#fff;cursor:pointer}a{color:#5b4cf0}p{color:#444}</style></head><body>${body}</body></html>`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 /**
@@ -60,12 +60,12 @@ export const approvalLinkRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get("/approvals/respond", { schema: { hide: true, ...q } }, async (req, reply) => {
     reply.type("text/html");
     const t = await readDecisionToken(req.query.t);
-    if (!t) return reply.status(400).send(page("Link expired", "<h2>This link has expired</h2><p>Open Sakha to review the request.</p>"));
+    if (!t) return reply.status(400).send(page("Link expired", "<h2>This link has expired</h2><p>Open Medha to review the request.</p>"));
     const [row] = await db.select().from(approvals).where(eq(approvals.id, t.approvalId));
     if (!row) return reply.status(404).send(page("Not found", "<h2>Request not found</h2>"));
     if (row.status !== "pending") return page("Already decided", `<h2>${esc(row.title)}</h2><p>Already ${row.status}${row.decidedBy ? ` by ${esc(row.decidedBy)}` : ""}.</p>`);
     const verb = t.decision === "approved" ? "Approve" : "Reject";
-    return page(`${verb}?`, `<h2>${esc(row.title)}</h2><p>${esc(row.reason)}</p><form method="post"><input type="hidden" name="t" value="${esc(req.query.t)}"><button style="background:${t.decision === "approved" ? "#16a34a" : "#dc2626"}">${verb}</button></form><p><a href="${config.WEB_URL}/approvals?id=${row.id}">Review or edit in Sakha instead</a></p>`);
+    return page(`${verb}?`, `<h2>${esc(row.title)}</h2><p>${esc(row.reason)}</p><form method="post"><input type="hidden" name="t" value="${esc(req.query.t)}"><button style="background:${t.decision === "approved" ? "#16a34a" : "#dc2626"}">${verb}</button></form><p><a href="${config.WEB_URL}/approvals?id=${row.id}">Review or edit in Medha instead</a></p>`);
   });
 
   app.post("/approvals/respond", { schema: { hide: true, body: z.object({ t: z.string().max(2000) }) } }, async (req, reply) => {

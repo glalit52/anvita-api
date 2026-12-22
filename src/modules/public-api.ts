@@ -15,7 +15,7 @@ import { startAgentRun } from "./chat.js";
 /**
  * Integration surfaces for other tools:
  *
- *   POST /v1/chat/completions   OpenAI-compatible. model "anvita" asks Sakha; "worker:<id or name>"
+ *   POST /v1/chat/completions   OpenAI-compatible. model "anvita" asks Medha; "worker:<id or name>"
  *                               runs a Worker with the conversation as input.
  *   POST /v1/mcp                Model Context Protocol server (Streamable HTTP, JSON responses):
  *                               ask_anvita, list_workers, run_worker, get_run, search_knowledge.
@@ -50,8 +50,8 @@ async function answerOf(r: Run): Promise<string> {
 }
 
 function statusNote(r: Run) {
-  if (r.status === "waiting_approval") return `\n\n[Paused: waiting for a human approval in Sakha. Run ${r.id}]`;
-  if (r.status === "waiting_auth") return `\n\n[Paused: an app needs to be connected in Sakha. Run ${r.id}]`;
+  if (r.status === "waiting_approval") return `\n\n[Paused: waiting for a human approval in Medha. Run ${r.id}]`;
+  if (r.status === "waiting_auth") return `\n\n[Paused: an app needs to be connected in Medha. Run ${r.id}]`;
   if (r.status === "waiting") return `\n\n[Paused: the workflow is waiting (timer or sub-Worker). Run ${r.id}]`;
   if (r.status === "failed") return `\n\n[Run failed: ${r.error ?? "unknown error"}]`;
   if (!TERMINAL.has(r.status)) return `\n\n[Still running. Poll run ${r.id}]`;
@@ -70,7 +70,7 @@ async function findWorker(a: AuthContext, ref: string) {
   return w;
 }
 
-/** Ask Sakha in a new thread and wait. */
+/** Ask Medha in a new thread and wait. */
 async function ask(a: AuthContext, text: string, title: string, timeoutMs: number) {
   if (!allowed(a, "chat:write")) throw forbidden("Requires permission chat:write");
   const [t] = await db.insert(threads).values({ id: newId("thr"), workspaceId: a.workspaceId, createdBy: a.userId, title: title.length > 60 ? `${title.slice(0, 58)}…` : title, channelLabel: a.apiKeyId ? "API" : null }).returning();
@@ -140,7 +140,7 @@ export const publicApiRoutes: FastifyPluginAsyncZod = async (app) => {
   // ─── MCP server ───
 
   const TOOLS = [
-    { name: "ask_anvita", description: "Ask Sakha (the company's AI assistant with access to connected apps and knowledge). Returns the answer.", inputSchema: { type: "object", properties: { question: { type: "string" } }, required: ["question"] } },
+    { name: "ask_anvita", description: "Ask Medha (the company's AI assistant with access to connected apps and knowledge). Returns the answer.", inputSchema: { type: "object", properties: { question: { type: "string" } }, required: ["question"] } },
     { name: "list_workers", description: "List the AI Workers in this workspace that can be run.", inputSchema: { type: "object", properties: {} } },
     { name: "run_worker", description: "Run an AI Worker by id or name with optional inputs, and wait for its result (up to 60 s).", inputSchema: { type: "object", properties: { worker: { type: "string", description: "Worker id or exact name" }, inputs: { type: "object" }, wait: { type: "boolean", default: true } }, required: ["worker"] } },
     { name: "get_run", description: "Get a run's status and result.", inputSchema: { type: "object", properties: { runId: { type: "string" } }, required: ["runId"] } },
@@ -185,7 +185,7 @@ export const publicApiRoutes: FastifyPluginAsyncZod = async (app) => {
     if (m.id === undefined) return null; // notification (e.g. notifications/initialized)
     switch (m.method) {
       case "initialize":
-        return { jsonrpc: "2.0", id: m.id, result: { protocolVersion: typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "anvita", version: "1.0.0" }, instructions: "Tools for the Sakha Workers platform: ask the company assistant, run AI Workers, check runs and search company knowledge." } };
+        return { jsonrpc: "2.0", id: m.id, result: { protocolVersion: typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "anvita", version: "1.0.0" }, instructions: "Tools for the Medha Workers platform: ask the company assistant, run AI Workers, check runs and search company knowledge." } };
       case "ping":
         return { jsonrpc: "2.0", id: m.id, result: {} };
       case "tools/list":
