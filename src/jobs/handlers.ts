@@ -40,6 +40,10 @@ export function registerJobHandlers() {
   registerJob("billing.cycle", async () => {
     await billingCycle();
   });
+  registerJob("billing.reconcile", async (_p, { log }) => {
+    const { reconcileAll } = await import("../services/billing-verify.js");
+    await reconcileAll(log);
+  });
   registerJob("retention.apply", async () => {
     await applyRetention();
   });
@@ -100,6 +104,7 @@ export async function schedulerTick(log: FastifyBaseLogger, now = new Date()) {
   // Daily, 07:40 IST, before the workday: suggest automations for requests people keep repeating.
   if (now.getUTCHours() === 2 && now.getUTCMinutes() === 10) await enqueue("suggestions.mine", {}, { dedupeKey: `suggest:${minute.toISOString()}` }).catch(() => {});
   // Daily, 02:35 IST: delete content past each workspace's retention period.
+  if (now.getUTCMinutes() % 5 === 2) await enqueue("billing.reconcile", {}, { dedupeKey: `billing.reconcile:${minute.toISOString()}` }).catch(() => {});
   if (now.getUTCHours() === 0 && now.getUTCMinutes() === 15) await enqueue("billing.cycle", {}, { dedupeKey: `billing:${minute.toISOString()}` }).catch(() => {});
   if (now.getUTCHours() === 21 && now.getUTCMinutes() === 5) await enqueue("retention.apply", {}, { dedupeKey: `retention:${minute.toISOString()}` }).catch(() => {});
 

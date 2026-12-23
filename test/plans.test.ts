@@ -5,6 +5,7 @@ import { db } from "../src/db/client.js";
 import { providerPlans, subscriptions } from "../src/db/schema.js";
 import { hmacSha256 } from "../src/lib/crypto.js";
 import { taxSplit } from "../src/services/invoices.js";
+import { priceFor } from "../src/services/payments.js";
 import { billingCycle } from "../src/services/subscriptions.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
@@ -143,6 +144,7 @@ describe("plans", () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
     await api.post("/v1/billing/checkout", { credits: 50000, provider: "razorpay" });
+    mock.get("https://api.razorpay.com").intercept({ path: "/v1/payments/pay_inv", method: "GET" }).reply(200, { id: "pay_inv", order_id: "order_inv", status: "captured", amount: priceFor(50000), currency: "INR" }, json);
     await api.post("/v1/billing/razorpay/verify", { orderId: "order_inv", paymentId: "pay_inv", signature: hmacSha256("rzp_secret", "order_inv|pay_inv") });
     const [inv] = (await api.get("/v1/billing/invoices")).body.data;
     expect(inv).toMatchObject({ kind: "credits", status: "paid", subtotal: 5000, total: 5900 });

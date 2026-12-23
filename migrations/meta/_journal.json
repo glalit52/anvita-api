@@ -134,6 +134,13 @@
       "when": 1797480000000,
       "tag": "0018_work_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798020000000,
+      "tag": "0019_payment_verification",
+      "breakpoints": true
     }
   ]
 }

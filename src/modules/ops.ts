@@ -9,7 +9,8 @@ import { AppError, assertFound, badRequest, conflict } from "../lib/errors.js";
 import { config, modelProvider } from "../config.js";
 import { modelFor } from "../runtime/model.js";
 import { modelSettings, saveApiKey, validateApiKey } from "../services/model-settings.js";
-import { basePrice, createCheckout, discountFor, markPaid, PACKS, priceFor, providers, verifyRazorpayPayment } from "../services/payments.js";
+import { basePrice, createCheckout, discountFor, PACKS, priceFor, providers } from "../services/payments.js";
+import { reconcileWorkspace, verifyRazorpayCredits, verifyRazorpaySubscription, verifyStripeCheckout, type VerifyResult } from "../services/billing-verify.js";
 import { newId } from "../lib/ids.js";
 import { auth } from "../plugins/auth.js";
 import { audit } from "../services/audit.js";
@@ -173,14 +174,34 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     return createCheckout({ workspaceId: a.workspaceId, userId: a.userId, credits: req.body.credits, provider: req.body.provider });
   });
 
-  /** Razorpay Checkout success handler: verify the signature and grant credits (the webhook does the same, idempotently). */
-  app.post("/billing/razorpay/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ orderId: z.string(), paymentId: z.string(), signature: z.string() }) } }, async (req) => {
+  // Checkout confirmation. Each route asks the provider whether the payment really went through,
+  // so credits and plans activate without webhooks configured in the provider's dashboard.
+  // Webhooks, when set up, confirm the same payments idempotently.
+  const verified = async (workspaceId: string, r: VerifyResult) => ({ ...r, balance: await getBalance(workspaceId), subscription: serializeSub(await getSubscription(workspaceId)) });
+
+  /** Razorpay Checkout success handler for a credit order. */
+  app.post("/billing/razorpay/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ orderId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) }) } }, async (req) => {
     const a = auth(req);
-    if (!verifyRazorpayPayment(req.body.orderId, req.body.paymentId, req.body.signature)) throw badRequest("Payment signature didn't verify");
-    const [p] = await db.select().from(payments).where(and(eq(payments.provider, "razorpay"), eq(payments.providerRef, req.body.orderId), eq(payments.workspaceId, a.workspaceId)));
-    assertFound(p, "Payment");
-    await markPaid("razorpay", req.body.orderId, { razorpayPaymentId: req.body.paymentId });
-    return getBalance(a.workspaceId);
+    return verified(a.workspaceId, await verifyRazorpayCredits(a.workspaceId, req.body));
+  });
+
+  /** Razorpay Checkout success handler for a subscription (first charge or mandate). */
+  app.post("/billing/razorpay/subscription/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ subscriptionId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) }) } }, async (req) => {
+    const a = auth(req);
+    return verified(a.workspaceId, await verifyRazorpaySubscription(a.workspaceId, req.body));
+  });
+
+  /** Stripe Checkout redirected back with ?session_id=… (credit pack or subscription). */
+  app.post("/billing/stripe/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ sessionId: z.string().min(1).max(300) }) } }, async (req) => {
+    const a = auth(req);
+    return verified(a.workspaceId, await verifyStripeCheckout(a.workspaceId, req.body.sessionId));
+  });
+
+  /** Check this workspace's unfinished checkouts with the providers (the billing page calls it on load). */
+  app.post("/billing/reconcile", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => {
+    const a = auth(req);
+    const completed = await reconcileWorkspace(a.workspaceId);
+    return { completed, balance: await getBalance(a.workspaceId), subscription: serializeSub(await getSubscription(a.workspaceId)) };
   });
 
   /** Manual top-up for self-hosted / development setups without a payment provider. */

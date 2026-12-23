@@ -647,6 +647,8 @@ export const subscriptions = pgTable("subscriptions", {
   cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
   /** A plan change waiting for checkout to complete. */
   pendingPlan: text("pending_plan"),
+  /** The checkout it waits on: "stripe:<checkout session>" or "razorpay:<subscription>". */
+  pendingRef: text("pending_ref"),
   updatedAt: updatedAt(),
 }, (t) => [index("subscriptions_provider_ref_idx").on(t.provider, t.providerRef)]);
 
@@ -678,6 +680,13 @@ export const invoices = pgTable("invoices", {
 }, (t) => [uniqueIndex("invoices_number_uq").on(t.number), uniqueIndex("invoices_provider_ref_uq").on(t.providerRef), index("invoices_ws_idx").on(t.workspaceId, t.issuedAt)]);
 
 /** Provider-side plan ids (Razorpay plans are created once per plan + interval + price). */
+/** Provider payments already applied to a subscription period (first confirmation wins). */
+export const paymentConfirmations = pgTable("payment_confirmations", {
+  ref: text("ref").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  createdAt: createdAt(),
+});
+
 export const providerPlans = pgTable("provider_plans", {
   key: text("key").primaryKey(),
   providerId: text("provider_id").notNull(),

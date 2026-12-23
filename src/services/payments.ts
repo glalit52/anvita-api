@@ -53,7 +53,7 @@ export async function createCheckout(input: { workspaceId: string; userId: strin
     auth: `Bearer ${config.STRIPE_SECRET_KEY}`,
     form: {
       mode: "payment",
-      success_url: `${config.WEB_URL}/settings/billing?checkout=success`,
+      success_url: `${config.WEB_URL}/settings/billing?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${config.WEB_URL}/settings/billing?checkout=cancelled`,
       client_reference_id: id,
       "metadata[paymentId]": id,
@@ -64,7 +64,7 @@ export async function createCheckout(input: { workspaceId: string; userId: strin
     },
   });
   await db.insert(payments).values({ id, workspaceId: input.workspaceId, provider, providerRef: session.id, credits: input.credits, amount, currency, createdBy: input.userId });
-  return { provider, paymentId: id, url: session.url, amount, currency, credits: input.credits };
+  return { provider, paymentId: id, sessionId: session.id, url: session.url, amount, currency, credits: input.credits };
 }
 
 /** Mark paid and grant credits exactly once, however many confirmations arrive. */
@@ -90,4 +90,63 @@ export function verifyStripeWebhook(raw: string, header: string | undefined) {
   if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;
   const expected = hmacSha256(config.STRIPE_WEBHOOK_SECRET, `${t}.${raw}`);
   return sigs.some((s) => safeEqual(s, expected));
+}
+
+// ─── Confirming with the provider (works without webhooks) ─────────────────────
+
+export type Payment = typeof payments.$inferSelect;
+export type PaymentStatus = "paid" | "pending" | "failed";
+type RzpPayment = { id: string; order_id?: string | null; status: string; amount: number; currency: string };
+export type StripeCheckoutSession = { id: string; mode: "payment" | "subscription" | "setup"; status: "open" | "complete" | "expired" | null; payment_status: "paid" | "unpaid" | "no_payment_required"; amount_total: number | null; currency: string | null; metadata?: Record<string, string>; subscription?: unknown };
+
+async function providerGet<T>(url: string, auth: string): Promise<T> {
+  const res = await fetch(url, { headers: { Authorization: auth }, signal: AbortSignal.timeout(20_000) });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; description?: string } };
+  if (!res.ok) throw badRequest(`Payment provider error: ${data.error?.description ?? data.error?.message ?? res.status}`);
+  return data;
+}
+const rzpAuth = () => `Basic ${Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64")}`;
+export const stripeGet = <T>(path: string) => providerGet<T>(`https://api.stripe.com/v1${path}`, `Bearer ${config.STRIPE_SECRET_KEY}`);
+
+/**
+ * Confirm a Razorpay credit order with Razorpay itself: the payment must belong to the order and
+ * match its amount and currency. An authorized payment is captured here, so the dashboard's
+ * auto-capture setting doesn't matter. Without `paymentId`, every payment of the order is checked.
+ */
+export async function confirmRazorpayOrder(p: Payment, paymentId?: string): Promise<PaymentStatus> {
+  if (p.status === "paid") return "paid";
+  if (!p.providerRef || !providers().razorpay) return "pending";
+  const list = paymentId
+    ? [await providerGet<RzpPayment>(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, rzpAuth())]
+    : ((await providerGet<{ items?: RzpPayment[] }>(`https://api.razorpay.com/v1/orders/${encodeURIComponent(p.providerRef)}/payments`, rzpAuth())).items ?? []);
+  for (const pay of list) {
+    if (pay.order_id !== p.providerRef || pay.amount !== p.amount || pay.currency?.toUpperCase() !== p.currency.toUpperCase()) continue;
+    let status = pay.status;
+    if (status === "authorized") {
+      status = await providerFetch<RzpPayment>(`https://api.razorpay.com/v1/payments/${encodeURIComponent(pay.id)}/capture`, { auth: rzpAuth(), json: { amount: pay.amount, currency: pay.currency } })
+        .then((r) => r.status)
+        // Captured meanwhile (auto-capture, or another confirmation): read it again.
+        .catch(async () => (await providerGet<RzpPayment>(`https://api.razorpay.com/v1/payments/${encodeURIComponent(pay.id)}`, rzpAuth())).status);
+    }
+    if (status === "captured") {
+      await markPaid("razorpay", p.providerRef, { razorpayPaymentId: pay.id });
+      return "paid";
+    }
+  }
+  return "pending";
+}
+
+/** Confirm a Stripe Checkout session for a credit purchase: paid, for exactly this payment and amount. */
+export async function confirmStripeCreditSession(p: Payment, session: StripeCheckoutSession): Promise<PaymentStatus> {
+  if (p.status === "paid") return "paid";
+  if (session.id !== p.providerRef || (session.metadata?.paymentId && session.metadata.paymentId !== p.id)) throw badRequest("This checkout doesn't match the payment");
+  if (session.payment_status === "paid" && session.amount_total === p.amount && session.currency?.toUpperCase() === p.currency.toUpperCase()) {
+    await markPaid("stripe", session.id);
+    return "paid";
+  }
+  if (session.status === "expired") {
+    await db.update(payments).set({ status: "failed" }).where(and(eq(payments.id, p.id), ne(payments.status, "paid")));
+    return "failed";
+  }
+  return "pending";
 }
