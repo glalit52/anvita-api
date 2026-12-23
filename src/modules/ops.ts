@@ -177,7 +177,11 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
   // Checkout confirmation. Each route asks the provider whether the payment really went through,
   // so credits and plans activate without webhooks configured in the provider's dashboard.
   // Webhooks, when set up, confirm the same payments idempotently.
-  const verified = async (workspaceId: string, r: VerifyResult) => ({ ...r, balance: await getBalance(workspaceId), subscription: serializeSub(await getSubscription(workspaceId)) });
+  // The balance fields stay at the top level too, as the Razorpay verify route always returned them.
+  const verified = async (workspaceId: string, r: VerifyResult) => {
+    const balance = await getBalance(workspaceId);
+    return { ...balance, ...r, balance, subscription: serializeSub(await getSubscription(workspaceId)) };
+  };
 
   /** Razorpay Checkout success handler for a credit order. */
   app.post("/billing/razorpay/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ orderId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) }) } }, async (req) => {

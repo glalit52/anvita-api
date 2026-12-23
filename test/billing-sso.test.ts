@@ -42,6 +42,7 @@ describe("payments", () => {
     expect(orderBody).toMatchObject({ amount: 590000, currency: "INR" });
 
     expect((await api.post("/v1/billing/razorpay/verify", { orderId: "order_1", paymentId: "pay_x", signature: "bad" })).status).toBe(400);
+    mock.get("https://api.razorpay.com").intercept({ path: "/v1/payments/pay_x", method: "GET" }).reply(200, { id: "pay_x", order_id: "order_1", status: "captured", amount: 590000, currency: "INR" }, json);
     const ok = await api.post("/v1/billing/razorpay/verify", { orderId: "order_1", paymentId: "pay_x", signature: hmacSha256("rzp_secret", "order_1|pay_x") });
     expect(ok.body.creditsTotal).toBe(before + 50000);
 
