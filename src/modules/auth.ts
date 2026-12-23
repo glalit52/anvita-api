@@ -18,7 +18,7 @@ import { audit } from "../services/audit.js";
 import { serializeUser } from "../services/serializers.js";
 import { createWorkspace } from "../services/workspace.js";
 import { ssoFinish, ssoProviders, ssoStartUrl } from "../services/sso.js";
-import { RESET_TTL_MINUTES, completePasswordReset, emailDeliveryEnabled, maskEmail, requestPasswordReset, userForResetToken } from "../services/password-reset.js";
+import { RESET_TTL_MINUTES, completePasswordReset, emailDeliveryEnabled, maskEmail, notifyPasswordChanged, requestPasswordReset, userForResetToken } from "../services/password-reset.js";
 
 const email = z.string().trim().toLowerCase().email().max(254);
 const password = z.string().min(10, "Use at least 10 characters").max(200);
@@ -347,13 +347,25 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     return reply.status(204).send();
   });
 
-  app.post("/me/password", { preHandler: app.authenticateUser, schema: { tags, body: z.object({ currentPassword: z.string(), newPassword: password }) } }, async (req, reply) => {
+  /**
+   * Change the password while signed in. Every other session is signed out; this one stays
+   * signed in with fresh tokens (same session id, sign-in time and method).
+   */
+  app.post("/me/password", { preHandler: app.authenticateUser, ...loginLimit, schema: { tags, body: z.object({ currentPassword: z.string().min(1).max(200), newPassword: password }) } }, async (req) => {
     const a = auth(req);
+    if (a.support) throw forbidden("Support sessions can't change a customer's password");
     const [u] = await db.select().from(users).where(eq(users.id, a.userId!));
-    if (!(await verifyPassword(req.body.currentPassword, u.passwordHash))) throw unauthorized("Current password is incorrect");
+    if (!u.passwordHash) throw badRequest("You sign in with single sign-on and don't have a Medha password yet. Use “Email me a link” to set one.");
+    // Wrong current password: 400 (not 401), so the app doesn't treat it as an expired session.
+    if (!(await verifyPassword(req.body.currentPassword, u.passwordHash))) throw new AppError(400, "invalid_password", "Current password is incorrect");
+    if (await verifyPassword(req.body.newPassword, u.passwordHash)) throw badRequest("Choose a password different from your current one");
     await db.update(users).set({ passwordHash: await hashPassword(req.body.newPassword) }).where(eq(users.id, u.id));
-    await revokeAllSessions(u.id);
-    return reply.status(204).send();
+    const others = await revokeAllSessions(u.id);
+    const tokens = await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, sessionId: a.sessionId, authTime: a.authTime, amr: (a.amr as Amr | undefined) ?? "pwd" });
+    notifyPasswordChanged(u, "your other devices were signed out", req.log);
+    const ms = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
+    for (const m of ms) await audit({ workspaceId: m.workspaceId, actor: u.name, actorId: u.id, action: "user.password_changed", target: u.email, ip: req.ip });
+    return { ...tokens, signedOutSessions: Math.max(0, others - 1) };
   });
 
   /** Create an additional workspace (the caller becomes its owner). */

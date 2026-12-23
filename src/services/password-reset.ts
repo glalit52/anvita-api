@@ -97,10 +97,15 @@ export async function requestPasswordReset(email: string, log: Log) {
 export async function completePasswordReset(user: typeof users.$inferSelect, newPassword: string, log: Log) {
   await db.update(users).set({ passwordHash: await hashPassword(newPassword) }).where(eq(users.id, user.id));
   await revokeAllSessions(user.id);
+  notifyPasswordChanged(user, "every device was signed out", log);
+}
+
+/** Tell the account owner their password changed, so an unexpected change gets noticed. */
+export function notifyPasswordChanged(user: { name: string; email: string }, sessions: string, log: Log) {
   void sendEmail({
     to: user.email,
     subject: "Your Medha password was changed",
-    text: `Hi ${user.name},\n\nThe password for your Medha account (${user.email}) was just changed, and every device was signed out.\n\nIf this wasn't you, reset your password right away at ${config.WEB_URL.replace(/\/$/, "")}/forgot-password and tell your workspace admin.`,
+    text: `Hi ${user.name},\n\nThe password for your Medha account (${user.email}) was just changed, and ${sessions}.\n\nIf this wasn't you, reset your password right away at ${config.WEB_URL.replace(/\/$/, "")}/forgot-password and tell your workspace admin.`,
   }, log).catch((e: unknown) => log.warn({ err: e instanceof Error ? e.message : String(e) }, "password changed email failed"));
 }
 

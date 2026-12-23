@@ -82,3 +82,35 @@ describe("password reset", () => {
     expect((await post("/v1/auth/password/reset/check", { token })).statusCode).toBe(400);
   });
 });
+
+describe("change password (signed in)", () => {
+  it("checks the current password, keeps this device signed in and signs out the others", async () => {
+    const s = await signup(ctx.app);
+    const other = await post("/v1/auth/login", { email: s.email, password: "correct-horse-battery" });
+    const otherRefresh = other.json().refreshToken as string;
+    const change = (body: object, token = s.token) => ctx.app.inject({ method: "POST", url: "/v1/me/password", remoteAddress: ip(), headers: { authorization: `Bearer ${token}` }, payload: body });
+
+    const wrong = await change({ currentPassword: "not-my-password", newPassword: "brand-new-password-42" });
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json().error.code).toBe("invalid_password");
+    expect((await change({ currentPassword: "correct-horse-battery", newPassword: "correct-horse-battery" })).statusCode).toBe(400);
+    expect((await change({ currentPassword: "correct-horse-battery", newPassword: "short" })).statusCode).toBe(400);
+
+    const ok = await change({ currentPassword: "correct-horse-battery", newPassword: "brand-new-password-42" });
+    expect(ok.statusCode).toBe(200);
+    const fresh = ok.json();
+    expect(fresh.accessToken).toBeTruthy();
+    expect(fresh.refreshToken).toBeTruthy();
+    expect(fresh.signedOutSessions).toBe(1);
+
+    // This device carries on with the new tokens; the other device is signed out.
+    const me = await ctx.app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${fresh.accessToken}` } });
+    expect(me.statusCode).toBe(200);
+    expect((await post("/v1/auth/refresh", { refreshToken: fresh.refreshToken })).statusCode).toBe(200);
+    expect((await post("/v1/auth/refresh", { refreshToken: otherRefresh })).statusCode).toBe(401);
+    expect((await post("/v1/auth/refresh", { refreshToken: s.refreshToken })).statusCode).toBe(401);
+
+    expect((await post("/v1/auth/login", { email: s.email, password: "correct-horse-battery" })).statusCode).toBe(401);
+    expect((await post("/v1/auth/login", { email: s.email, password: "brand-new-password-42" })).statusCode).toBe(200);
+  });
+});
