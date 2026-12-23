@@ -67,3 +67,14 @@ export class ConnectorError extends Error {
     super(message);
   }
 }
+
+/**
+ * The provider accepted the credentials but the API itself is switched off for the OAuth app's
+ * cloud project (Google: SERVICE_DISABLED). An admin fixes it once at `activationUrl`; the stored
+ * tokens stay valid, so the connection is kept and can be re-tested without signing in again.
+ */
+export class ApiDisabledError extends ConnectorError {
+  constructor(message: string, public activationUrl: string, public service: string, public project: string | null) {
+    super(message, 403);
+  }
+}

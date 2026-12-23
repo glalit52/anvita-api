@@ -4,7 +4,7 @@ import { connections } from "../db/schema.js";
 import { encrypt } from "../lib/crypto.js";
 import { refreshAccessToken } from "./oauth.js";
 import { connectorFor, host, zendeskSub } from "./providers.js";
-import { ConnectorError, type Caller, type Credentials } from "./types.js";
+import { ApiDisabledError, ConnectorError, type Caller, type Credentials } from "./types.js";
 
 /** Normalise user-entered values used inside URLs ({shop}, {site}, {subdomain}…). */
 function urlValue(key: string, v: string): string {
@@ -76,9 +76,48 @@ export function makeCaller(appId: string, connectionId: string | null, creds: Cr
         if ((res.status === 401 || res.status === 403) && connectionId) await db.update(connections).set({ status: res.status === 401 ? "expired" : "error" }).where(eq(connections.id, connectionId));
         const d = data as { error?: { message?: string } | string; message?: string; errors?: unknown; error_description?: string };
         const msg = (typeof d?.error === "object" ? d.error?.message : undefined) ?? d?.error_description ?? d?.message ?? (typeof d?.error === "string" ? d.error : undefined) ?? (typeof data === "string" ? data.slice(0, 200) : JSON.stringify(d?.errors ?? data).slice(0, 200));
+        if (res.status === 403) {
+          const disabled = googleApiDisabled(data, msg);
+          if (disabled) throw disabled;
+        }
         throw new ConnectorError(`${appId} API error ${res.status}: ${msg}`, res.status);
       }
       return data as T;
     }
   };
+}
+
+const GOOGLE_API_NAMES: Record<string, string> = {
+  "gmail.googleapis.com": "Gmail API",
+  "drive.googleapis.com": "Google Drive API",
+  "calendar-json.googleapis.com": "Google Calendar API",
+  "sheets.googleapis.com": "Google Sheets API",
+  "docs.googleapis.com": "Google Docs API",
+  "people.googleapis.com": "People API",
+  "bigquery.googleapis.com": "BigQuery API",
+  "analyticsdata.googleapis.com": "Google Analytics Data API",
+  "analyticsadmin.googleapis.com": "Google Analytics Admin API",
+  "googleads.googleapis.com": "Google Ads API",
+};
+
+/** Recognise Google's "API not enabled for this project" answer (current and legacy formats). */
+export function googleApiDisabled(data: unknown, msg: string): ApiDisabledError | null {
+  const err = (data as { error?: { details?: { reason?: string; metadata?: Record<string, string>; links?: { url?: string }[] }[]; errors?: { reason?: string }[] } })?.error;
+  const info = err?.details?.find((d) => d.reason === "SERVICE_DISABLED");
+  const legacy = err?.errors?.some((e) => e.reason === "accessNotConfigured");
+  const text = /has not been used in project (\d+) before or it is disabled/i.exec(msg);
+  if (!info && !legacy && !text) return null;
+  const service = info?.metadata?.service ?? /apis\/api\/([a-z0-9.-]+)/i.exec(msg)?.[1] ?? "";
+  const project = info?.metadata?.consumer?.replace(/^projects\//, "") ?? text?.[1] ?? null;
+  const activationUrl =
+    info?.metadata?.activationUrl ??
+    /https:\/\/console\.(?:developers|cloud)\.google\.com\/\S+/.exec(msg)?.[0]?.replace(/[.,)]+$/, "") ??
+    `https://console.cloud.google.com/apis/library/${service}${project ? `?project=${project}` : ""}`;
+  const name = GOOGLE_API_NAMES[service] ?? (service ? `${service} API` : "required Google API");
+  return new ApiDisabledError(
+    `The ${name} is turned off in Google Cloud project ${project ?? "(unknown)"}, which this server's Google sign-in uses. An admin of that project needs to enable it at ${activationUrl} — then choose “Test again”; there's no need to sign in again.`,
+    activationUrl,
+    service,
+    project,
+  );
 }

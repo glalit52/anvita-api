@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { assertLimit } from "./plans.js";
 import { appById, SYSTEM_APPS } from "../catalog/index.js";
 import { connectorFor, parseCredentials, testConnection, type Credentials } from "../connectors/index.js";
-import { ConnectorError } from "../connectors/types.js";
+import { ApiDisabledError, ConnectorError } from "../connectors/types.js";
 import { db } from "../db/client.js";
 import { connections } from "../db/schema.js";
 import { encrypt } from "../lib/crypto.js";
@@ -66,10 +66,10 @@ export async function saveConnection(input: SaveInput) {
   try {
     detail = await testConnection(input.appId, { id: null, credentials: input.credentials });
   } catch (e) {
-    const status401 = e instanceof ConnectorError && (e.status === 401 || e.status === 403);
+    const status401 = !(e instanceof ApiDisabledError) && e instanceof ConnectorError && (e.status === 401 || e.status === 403);
     if (status401) throw badRequest(`${appById[input.appId]?.name ?? input.appId} rejected these credentials: ${(e as Error).message}`);
     status = "error";
-    detail = (e as Error).message.slice(0, 300);
+    detail = (e as Error).message.slice(0, 600);
   }
   const values = {
     scope: input.scope,
@@ -107,7 +107,7 @@ export async function retestConnection(workspaceId: string, appId: string) {
     detail = await testConnection(appId, { id: row.id, credentials: creds });
   } catch (e) {
     ok = false;
-    detail = (e as Error).message.slice(0, 300);
+    detail = (e as Error).message.slice(0, 600);
   }
   const [u] = await db.update(connections).set({ status: ok ? "healthy" : (row.status === "expired" ? "expired" : "error"), statusDetail: detail }).where(eq(connections.id, row.id)).returning();
   await publish({ workspaceId, type: "connection.updated", data: serializeConnection(u) });

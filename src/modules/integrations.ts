@@ -105,7 +105,13 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
       const [m] = await db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.workspaceId, state.workspaceId), eq(memberships.userId, state.userId), eq(memberships.status, "active")));
       if (!m || !can(m.role, "connections:write")) throw new ConnectorError("You no longer have permission to connect apps in this workspace");
       const connection = await saveConnection({ workspaceId: state.workspaceId, appId: state.appId, scope: state.scope, sharedWith: state.sharedWith, userId: state.userId, userName: state.userName, credentials: creds, ip: req.ip });
-      if (connection.status !== "healthy") throw new ConnectorError("Connection verification failed. Reconnect to resume the run.");
+      if (connection.status !== "healthy") {
+        // Signed in, but the app can't be used yet (e.g. the Google API is switched off). The
+        // connection is kept so it can be re-tested after the fix without signing in again.
+        const detail = connection.statusDetail ?? "Connection verification failed. Reconnect to resume the run.";
+        const help = /https:\/\/\S+/.exec(detail)?.[0];
+        return back(state.returnTo, { connect_error: detail.slice(0, 600), app: state.appId, ...(help ? { connect_help: help } : {}) });
+      }
       return back(state.returnTo, { connected: state.appId });
     } catch (e) {
       req.log.warn({ err: e }, "oauth callback failed");
