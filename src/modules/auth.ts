@@ -18,6 +18,7 @@ import { audit } from "../services/audit.js";
 import { serializeUser } from "../services/serializers.js";
 import { createWorkspace } from "../services/workspace.js";
 import { ssoFinish, ssoProviders, ssoStartUrl } from "../services/sso.js";
+import { RESET_TTL_MINUTES, completePasswordReset, emailDeliveryEnabled, maskEmail, requestPasswordReset, userForResetToken } from "../services/password-reset.js";
 
 const email = z.string().trim().toLowerCase().email().max(254);
 const password = z.string().min(10, "Use at least 10 characters").max(200);
@@ -166,6 +167,36 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     await db.update(memberships).set({ userId, status: "active", inviteTokenHash: null, name: req.body.name ?? m.name, lastActiveAt: new Date() }).where(eq(memberships.id, m.id));
     await audit({ workspaceId: m.workspaceId, actor: req.body.name ?? m.name, actorId: userId, action: "member.joined", target: m.email, ip: req.ip });
     return { ...(await issueTokens(userId, req.headers["user-agent"])), ...(await meFor(userId)), workspaceId: m.workspaceId };
+  });
+
+  // ─── Forgot / reset password ───
+
+  /**
+   * Start a reset. The answer is the same whether or not the email has an account (no account
+   * discovery); `delivery` only says whether this server can send email at all.
+   */
+  app.post("/auth/password/forgot", { ...loginLimit, schema: { tags, security: [], body: z.object({ email }) } }, async (req, reply) => {
+    await requestPasswordReset(req.body.email, req.log);
+    return reply.status(202).send({ ok: true, delivery: emailDeliveryEnabled() ? "email" : "unavailable", expiresInMinutes: RESET_TTL_MINUTES });
+  });
+
+  /** Check a reset link before showing the form. */
+  app.post("/auth/password/reset/check", { ...loginLimit, schema: { tags, security: [], body: z.object({ token: z.string().min(20).max(2000) }) } }, async (req) => {
+    const u = await userForResetToken(req.body.token);
+    if (!u) throw badRequest("This reset link is invalid, expired or already used. Request a new one.");
+    return { email: maskEmail(u.email), mfaEnabled: u.mfaEnabled };
+  });
+
+  /** Set a new password from a reset link. Signs the account out everywhere; the person then signs in normally (with 2-step verification if on). */
+  app.post("/auth/password/reset", { ...loginLimit, schema: { tags, security: [], body: z.object({ token: z.string().min(20).max(2000), password }) } }, async (req, reply) => {
+    const u = await userForResetToken(req.body.token);
+    if (!u) throw badRequest("This reset link is invalid, expired or already used. Request a new one.");
+    const sso = await ssoForEmail(u.email);
+    if (sso?.enforced) throw new AppError(403, "sso_required", "Your organisation requires single sign-on", { loginUrl: samlLoginUrl(sso.workspaceId) });
+    await completePasswordReset(u, req.body.password, req.log);
+    const ms = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
+    for (const m of ms) await audit({ workspaceId: m.workspaceId, actor: u.name, actorId: u.id, action: "user.password_reset", target: u.email, ip: req.ip });
+    return reply.status(204).send();
   });
 
   // ─── Single sign-on (Google, Microsoft) ───
