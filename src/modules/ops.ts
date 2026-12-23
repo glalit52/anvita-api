@@ -51,6 +51,8 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     };
     return {
       provider: s.apiKey ? "byo" : modelProvider(),
+      /** False when nothing can answer: no workspace key and no platform key on this server. */
+      ready: !!s.apiKey || modelProvider() === "scripted" || !!config.ANTHROPIC_API_KEY,
       act: config.MODEL_ACT,
       plan: config.MODEL_PLAN,
       fast: config.MODEL_FAST,

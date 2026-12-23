@@ -230,7 +230,7 @@ export async function callModel(call: ModelCall): Promise<ModelTurn> {
   // A workspace's own key always calls Claude, even on servers running the offline model.
   if (s.apiKey) return callAnthropic(routed, { apiKey: s.apiKey, fallback: s.fallback });
   if (modelProvider() === "scripted") return callScripted(routed);
-  if (!config.ANTHROPIC_API_KEY) throw new Error("Configure ANTHROPIC_API_KEY on the server or add a workspace key in Settings → Models.");
+  if (!config.ANTHROPIC_API_KEY) throw new Error("Medha's AI model isn't connected for this workspace yet. A workspace owner or admin can add an Anthropic API key in Settings → Models & data.");
   return callAnthropic(routed, { fallback: s.fallback });
 }
 
