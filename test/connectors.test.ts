@@ -101,7 +101,9 @@ describe("OAuth connectors", () => {
     const s = await signup(ctx.app);
     const res = await client(ctx.app, s).post("/v1/connections/hubspot/authorize", {});
     expect(res.status).toBe(400);
-    expect(res.body.error.message).toContain("HUBSPOT_CLIENT_ID");
+    // Users get a plain explanation; server setting names stay in the server logs.
+    expect(res.body.error.message).toContain("HubSpot sign-in setup is incomplete");
+    expect(res.body.error.message).not.toContain("HUBSPOT_CLIENT_ID");
   });
 
   it("completes the code flow, refreshes expiring tokens and sends Gmail through an approval", async () => {

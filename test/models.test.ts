@@ -49,7 +49,8 @@ describe("model settings", () => {
       await ctx.runner.drain();
       for (const id of [chat.body.run.id, workflow.body.id]) {
         const { body } = await api.get(`/v1/runs/${id}`);
-        expect(body).toMatchObject({ status: "failed", error: expect.stringContaining("ANTHROPIC_API_KEY") });
+        expect(body).toMatchObject({ status: "failed", error: expect.stringContaining("Settings → Models & data") });
+        expect(body.error).not.toContain("ANTHROPIC_API_KEY");
       }
     } finally {
       Object.assign(config, prev);

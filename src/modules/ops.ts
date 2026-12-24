@@ -97,6 +97,16 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     pendingPlan: s.pendingPlan,
   });
 
+  // Public price list for the marketing site's /pricing page: no workspace data, safe to cache.
+  app.get("/public/plans", { schema: { tags: ["billing"] } }, async (_req, reply) => {
+    reply.header("Cache-Control", "public, max-age=300, s-maxage=3600");
+    return {
+      currency: config.BILLING_CURRENCY.toUpperCase(),
+      topupPricePer1000: config.CREDITS_PRICE_PER_1000,
+      plans: PLANS.map((p) => ({ id: p.id, name: p.name, description: p.description, price: p.price, yearlyPrice: p.price === null ? null : periodPrice(p, "year"), credits: p.credits, limits: p.limits, featureLabels: p.features.map((f) => FEATURE_LABEL[f]) })),
+    };
+  });
+
   app.get("/billing/plans", { preHandler: app.authorize("workspace:read"), schema: { tags: ["billing"] } }, async (req) => {
     const a = auth(req);
     return {

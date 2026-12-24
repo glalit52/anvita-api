@@ -13,7 +13,14 @@ export function serializeMessage(m: typeof S.messages.$inferSelect): C.ChatMessa
   return { id: m.id, threadId: m.threadId, role: m.role, author: m.author, time: m.createdAt.toISOString(), createdAt: m.createdAt.toISOString(), blocks: m.blocks as C.ChatBlock[], streaming: m.streaming || undefined, runId: m.runId };
 }
 
-export function serializeThread(t: typeof S.threads.$inferSelect, msgs?: (typeof S.messages.$inferSelect)[]) {
+/** The signed-in person's own rating of an answer (feedback is per person, so it never rides on shared events). */
+export type MessageFeedbackView = { rating: S.FeedbackRating; reason: S.FeedbackReason | null; comment: string | null };
+
+export function serializeFeedback(f: typeof S.messageFeedback.$inferSelect): MessageFeedbackView {
+  return { rating: f.rating, reason: f.reason ?? null, comment: f.comment ?? null };
+}
+
+export function serializeThread(t: typeof S.threads.$inferSelect, msgs?: (typeof S.messages.$inferSelect)[], feedback?: Map<string, MessageFeedbackView>) {
   return {
     id: t.id,
     title: t.title,
@@ -25,7 +32,7 @@ export function serializeThread(t: typeof S.threads.$inferSelect, msgs?: (typeof
     unread: t.unread,
     status: t.status,
     workerId: t.workerId,
-    ...(msgs ? { messages: msgs.map(serializeMessage) } : {}),
+    ...(msgs ? { messages: msgs.map((m) => { const f = feedback?.get(m.id); return f ? { ...serializeMessage(m), feedback: f } : serializeMessage(m); }) } : {}),
   };
 }
 

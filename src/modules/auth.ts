@@ -17,6 +17,8 @@ import { issueTokens, listSessions, revokeAllSessions, revokeSession, type Amr }
 import { audit } from "../services/audit.js";
 import { serializeUser } from "../services/serializers.js";
 import { createWorkspace } from "../services/workspace.js";
+import { ACCOUNT_DELETION_REASON, planAccountDeletion, removePersonalData, scheduleWorkspaceDeletion } from "../services/lifecycle.js";
+import { sendEmail } from "../services/email.js";
 import { ssoFinish, ssoProviders, ssoStartUrl } from "../services/sso.js";
 import { RESET_TTL_MINUTES, completePasswordReset, emailDeliveryEnabled, maskEmail, notifyPasswordChanged, requestPasswordReset, userForResetToken } from "../services/password-reset.js";
 
@@ -366,6 +368,41 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     const ms = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
     for (const m of ms) await audit({ workspaceId: m.workspaceId, actor: u.name, actorId: u.id, action: "user.password_changed", target: u.email, ip: req.ip });
     return { ...tokens, signedOutSessions: Math.max(0, others - 1) };
+  });
+
+  /**
+   * Delete my account. Confirmed with the current password, or the email address for people who only
+   * sign in with SSO. Refused while the person is the only owner of a workspace that has other
+   * members. Workspaces where they're the only member are scheduled for deletion; in the others their
+   * personal connections, private memories and notifications are removed. Every session ends.
+   */
+  app.post("/me/delete", { preHandler: app.authenticateUser, ...loginLimit, schema: { tags, body: z.object({ password: z.string().max(200).optional(), confirmEmail: z.string().trim().toLowerCase().max(254).optional() }) } }, async (req) => {
+    const a = auth(req);
+    if (a.support) throw forbidden("Support sessions can't delete a customer's account");
+    const [u] = await db.select().from(users).where(eq(users.id, a.userId!));
+    if (!u) throw unauthorized("User no longer exists");
+    if (u.passwordHash) {
+      // Wrong password: 400 (not 401), so the app doesn't treat it as an expired session.
+      if (!req.body.password || !(await verifyPassword(req.body.password, u.passwordHash))) throw new AppError(400, "invalid_password", "Password is incorrect");
+    } else if (req.body.confirmEmail !== u.email.toLowerCase()) {
+      throw badRequest("Type your email address exactly to confirm");
+    }
+    const plan = await planAccountDeletion(u.id);
+    for (const w of plan.remove) await scheduleWorkspaceDeletion(w.id, { actor: u.name, actorId: u.id, reason: ACCOUNT_DELETION_REASON, ip: req.ip });
+    for (const w of plan.leave) {
+      await removePersonalData(w, u.id);
+      await audit({ workspaceId: w, actor: u.name, actorId: u.id, action: "user.account_deleted", target: u.email, ip: req.ip });
+    }
+    await revokeAllSessions(u.id);
+    // Memberships, sessions, push subscriptions and feedback go with the user (ON DELETE CASCADE).
+    await db.delete(users).where(eq(users.id, u.id));
+    const gone = plan.remove.map((w) => w.name);
+    void sendEmail({
+      to: u.email,
+      subject: "Your Medha account was deleted",
+      text: `Hi ${u.name},\n\nYour Medha account (${u.email}) has been deleted and you've been signed out everywhere.${gone.length ? `\n\nYou were the only member of ${gone.join(", ")}, so ${gone.length === 1 ? "that workspace is" : "those workspaces are"} scheduled for permanent deletion. To restore ${gone.length === 1 ? "it" : "them"} within 7 days, reply to this email or write to support@anvita.ai.` : ""}\n\nIf you didn't do this, contact support@anvita.ai right away.\n`,
+    }, req.log).catch(() => {});
+    return { deleted: true, workspacesScheduledForDeletion: gone, workspacesLeft: plan.leave.length };
   });
 
   /** Create an additional workspace (the caller becomes its owner). */

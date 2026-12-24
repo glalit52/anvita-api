@@ -17,6 +17,8 @@ import { auth, type AuthContext } from "../plugins/auth.js";
 import { assertCredits } from "../services/credits.js";
 import { fetchEventsAfter, latestEventId, onWorkspaceEvent, publish } from "../services/events.js";
 import { serializeApproval, serializeMessage, serializeRun, serializeThread } from "../services/serializers.js";
+import { clearFeedback, feedbackForThread, feedbackSummary, setFeedback } from "../services/feedback.js";
+import { FEEDBACK_REASONS } from "../db/schema.js";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { MessageParam } from "../runtime/model.js";
 
@@ -172,7 +174,7 @@ export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
     const t = assertFound((await db.select().from(threads).where(and(eq(threads.id, req.params.id), eq(threads.workspaceId, a.workspaceId))))[0], "Thread");
     const msgs = await db.select().from(messages).where(eq(messages.threadId, t.id)).orderBy(asc(messages.createdAt));
     if (t.unread) await db.update(threads).set({ unread: false }).where(eq(threads.id, t.id));
-    return serializeThread(t, msgs);
+    return serializeThread(t, msgs, a.userId ? await feedbackForThread(a.workspaceId, a.userId, t.id) : undefined);
   });
 
   app.patch("/threads/:id", { preHandler: app.authorize("chat:write"), schema: { tags, params: idParam, body: z.object({ title: z.string().trim().min(1).max(200).optional(), pinned: z.boolean().optional(), unread: z.boolean().optional() }) } }, async (req) => {
@@ -194,6 +196,36 @@ export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.post("/threads/:id/messages", { preHandler: app.authorize("chat:write"), schema: { tags, params: idParam, body: z.object({ text: z.string().trim().min(1).max(50_000), attachments: z.array(z.string()).max(10).optional(), web: z.boolean().optional() }) } }, async (req, reply) => {
     return reply.status(202).send(await startAgentRun(auth(req), req.params.id, req.body));
+  });
+
+  /** Rate an answer (thumbs up/down). Rating again replaces the person's earlier rating. */
+  app.put("/messages/:id/feedback", {
+    preHandler: app.authorize("chat:write"),
+    schema: {
+      tags,
+      params: idParam,
+      body: z.object({
+        rating: z.enum(["up", "down"]),
+        reason: z.enum(FEEDBACK_REASONS).nullish(),
+        comment: z.string().trim().max(1000).nullish(),
+      }),
+    },
+  }, async (req) => {
+    const a = auth(req);
+    if (!a.userId) throw badRequest("Sign in to rate answers");
+    return setFeedback(a.workspaceId, a.userId, req.params.id, req.body);
+  });
+
+  app.delete("/messages/:id/feedback", { preHandler: app.authorize("chat:write"), schema: { tags, params: idParam } }, async (req, reply) => {
+    const a = auth(req);
+    if (!a.userId) throw badRequest("Sign in to rate answers");
+    await clearFeedback(a.workspaceId, a.userId, req.params.id);
+    return reply.status(204).send();
+  });
+
+  /** How people rated Medha's answers over the last N days (counts only, never who rated what). */
+  app.get("/analytics/feedback", { preHandler: app.authorize("workspace:read"), schema: { tags: ["analytics"], querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }) } }, async (req) => {
+    return feedbackSummary(auth(req).workspaceId, req.query.days);
   });
 
   /** Mark an offered "Save as AI Worker" card as saved/dismissed. */

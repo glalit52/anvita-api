@@ -263,6 +263,27 @@ export const messages = pgTable("messages", {
   createdAt: createdAt(),
 }, (t) => [index("messages_thread_idx").on(t.threadId, t.createdAt)]);
 
+export type FeedbackRating = "up" | "down";
+export const FEEDBACK_REASONS = ["inaccurate", "not_helpful", "incomplete", "wrong_tool", "too_slow", "other"] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+/** A person's thumbs up/down on an assistant answer; one row per (message, person). */
+export const messageFeedback = pgTable("message_feedback", {
+  messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  threadId: text("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  rating: text("rating").$type<FeedbackRating>().notNull(),
+  reason: text("reason").$type<FeedbackReason>(),
+  comment: text("comment"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [
+  primaryKey({ columns: [t.messageId, t.userId] }),
+  index("message_feedback_ws_idx").on(t.workspaceId, t.updatedAt),
+  index("message_feedback_thread_idx").on(t.threadId, t.userId),
+]);
+
 /** "waiting": parked on a timer (Wait step) or a called Worker. */
 export type RunStatus = "queued" | "running" | "waiting" | "waiting_approval" | "waiting_auth" | "succeeded" | "failed" | "cancelled";
 
