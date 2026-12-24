@@ -1,6 +1,6 @@
 import { connectFixture } from "./provider-fixture.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
@@ -126,7 +126,8 @@ describe("agent runs", () => {
     const [a] = (await api.get("/v1/approvals?status=pending")).body.data;
     const inv = await api.post("/v1/members", { name: "M", email: "m@acme.in", role: "member" });
     const join = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", payload: { token: inv.body.inviteLink.split("/invite/")[1], password: "member-password-1" } });
-    const member = client(ctx.app, { token: join.json().accessToken });
+    expect(join.json()).toMatchObject({ verificationRequired: true });
+    const member = client(ctx.app, { token: (await verifyEmail(ctx.app, "m@acme.in")).accessToken });
     const privateNote = await api.post("/v1/memories", { scope: "user", type: "preference", content: "Write my summaries in Hindi" });
     const memoryPath = "/v1/memories/" + privateNote.body.id;
     expect((await api.get("/v1/memories?scope=user")).body.data).toHaveLength(1);

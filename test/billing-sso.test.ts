@@ -2,7 +2,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { hmacSha256 } from "../src/lib/crypto.js";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 let mock: MockAgent;
@@ -105,7 +105,21 @@ describe("single sign-on", () => {
     expect(replay.headers.location).toContain("sso_error=");
 
     mock.get("https://oauth2.googleapis.com").intercept({ path: "/token", method: "POST" }).reply(200, { id_token: await idToken(nonce) }, json);
-    const cb = await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/google/callback?code=c&state=${encodeURIComponent(state)}` });
+    // Google vouches for the address, but a new Medha account still confirms it through Medha's own email.
+    const first = await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/google/callback?code=c&state=${encodeURIComponent(state)}` });
+    const pending = new URL(String(first.headers.location));
+    expect(pending.pathname).toBe("/verify-email");
+    expect(pending.searchParams.get("email")).toMatch(/^ne.+@acme\.in$/);
+    expect(String(first.headers.location)).not.toContain("access_token");
+    expect((await client(ctx.app, owner).get("/v1/members")).body.data.find((m: any) => m.email === "neha.sso@acme.in")).toMatchObject({ status: "invited" });
+    expect(await verifyEmail(ctx.app, "neha.sso@acme.in")).toMatchObject({ workspaceId: owner.workspaceId });
+
+    // Signing in with Google again now goes straight through.
+    const again = await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/google/start?redirect=/workers" });
+    const state2 = new URL(String(again.headers.location)).searchParams.get("state")!;
+    const nonce2 = new URL(String(again.headers.location)).searchParams.get("nonce")!;
+    mock.get("https://oauth2.googleapis.com").intercept({ path: "/token", method: "POST" }).reply(200, { id_token: await idToken(nonce2) }, json);
+    const cb = await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/google/callback?code=c&state=${encodeURIComponent(state2)}` });
     const loc = String(cb.headers.location);
     expect(loc.startsWith("http://web.test/auth/callback#")).toBe(true);
     const frag = new URLSearchParams(loc.split("#")[1]);
@@ -116,6 +130,6 @@ describe("single sign-on", () => {
     expect(me.body.user).toMatchObject({ email: "neha.sso@acme.in", name: "Neha Iyer" });
     expect(me.body.workspaces[0]).toMatchObject({ id: owner.workspaceId, role: "builder" });
     const members = (await client(ctx.app, owner).get("/v1/members")).body.data;
-    expect(members.find((m: any) => m.email === "neha.sso@acme.in")).toMatchObject({ status: "active", sso: true });
+    expect(members.find((m: any) => m.email === "neha.sso@acme.in")).toMatchObject({ status: "active" });
   });
 });

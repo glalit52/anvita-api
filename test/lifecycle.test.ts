@@ -4,7 +4,7 @@ import { db } from "../src/db/client.js";
 import { connections, memberships, subscriptions, users, workspaces } from "../src/db/schema.js";
 import { newId, randomString } from "../src/lib/ids.js";
 import { purgeDeletedWorkspaces, forgetWorkspaceStatus } from "../src/services/platform.js";
-import { client, setup, signup, type Ctx, type Session } from "./helpers.js";
+import { client, setup, signup, type Ctx, type Session, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
@@ -20,7 +20,7 @@ async function join(owner: Session, role: "owner" | "admin" | "member" = "member
   const token = inv.body.inviteLink.split("/invite/")[1];
   const res = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", remoteAddress: ip(), payload: { token, password: "second-password-12" } });
   expect(res.statusCode).toBe(200);
-  const b = res.json();
+  const b = await verifyEmail(ctx.app, email);
   return { token: b.accessToken, refreshToken: b.refreshToken, workspaceId: owner.workspaceId, userId: b.user.id, email };
 }
 

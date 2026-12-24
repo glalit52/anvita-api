@@ -51,6 +51,12 @@ const schema = z.object({
   /** Per-client limit on login/signup/refresh/invite endpoints (brute-force protection). */
   AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().default(10),
   SIGNUP_ENABLED: bool.default(true),
+  /**
+   * "required": new accounts (password, Google, Microsoft, invite) must confirm their email address
+   * before they can sign in. "off": new accounts are marked verified as they're created; only for
+   * environments that can't send email yet.
+   */
+  EMAIL_VERIFICATION: z.enum(["required", "off"]).default("required"),
   /** Credits granted to a new workspace (Business plan default from the product spec). */
   DEFAULT_PLAN_CREDITS: z.coerce.number().int().default(200000),
 

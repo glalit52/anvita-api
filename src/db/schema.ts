@@ -51,6 +51,8 @@ export const users = pgTable("users", {
   totpPendingEnc: text("totp_pending_enc"),
   recoveryCodes: text("recovery_codes").array().notNull().default(sql`'{}'::text[]`),
   lastActiveAt: ts("last_active_at"),
+  /** Null until the person clicks the link emailed to them; they can't sign in before that. */
+  emailVerifiedAt: ts("email_verified_at"),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("users_email_uq").on(sql`lower(${t.email})`)]);
 

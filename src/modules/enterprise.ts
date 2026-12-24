@@ -1,3 +1,4 @@
+import { initialVerifiedAt, isVerified, sendVerificationEmail, verificationPending } from "../services/email-verification.js";
 import { and, arrayOverlaps, asc, count, eq, ne, sql } from "drizzle-orm";
 import { assertFeature } from "../services/plans.js";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
@@ -36,17 +37,25 @@ function serializeSso(c: SsoConfig | null, workspaceId: string) {
 }
 
 /** Sign a person in after SSO: activate invites, create the member (JIT) if allowed, issue tokens. */
-async function completeSamlLogin(cfg: SsoConfig, id: { email: string; name: string }, userAgent?: string) {
+async function completeSamlLogin(cfg: SsoConfig, id: { email: string; name: string }, userAgent: string | undefined, log: { info: (o: object, m: string) => void; warn: (o: object, m: string) => void }) {
   let [u] = await db.select().from(users).where(eq(users.email, id.email));
   const [m] = await db.select().from(memberships).where(and(eq(memberships.workspaceId, cfg.workspaceId), sql`lower(${memberships.email}) = ${id.email}`));
   if (m?.status === "suspended") throw badRequest("Your access to this workspace was removed by your administrator");
   if (!m && !cfg.allowJit) throw badRequest("You haven't been given access to this workspace yet — ask your administrator");
-  if (!u) [u] = await db.insert(users).values({ id: newId("usr"), email: id.email, name: id.name, lastActiveAt: new Date() }).returning();
+  // The IdP vouches for an address only inside the domains this workspace claimed. Outside them it
+  // must not be able to sign in as someone who already has a Medha account elsewhere.
+  const domainClaimed = cfg.domains.includes(id.email.split("@")[1] ?? "");
+  if (u && !m && !domainClaimed) throw badRequest("This account isn't a member of the workspace — ask your administrator for an invite");
+  if (!u) [u] = await db.insert(users).values({ id: newId("usr"), email: id.email, name: id.name, emailVerifiedAt: domainClaimed ? new Date() : initialVerifiedAt(), lastActiveAt: new Date() }).returning();
+  if (!isVerified(u)) {
+    if (!domainClaimed) return { pending: verificationPending(u, (await sendVerificationEmail(u, log, "signup")).sent) };
+    [u] = await db.update(users).set({ emailVerifiedAt: new Date() }).where(eq(users.id, u.id)).returning();
+  }
   if (!m) await db.insert(memberships).values({ id: newId("mem"), workspaceId: cfg.workspaceId, userId: u.id, email: id.email, name: id.name, role: cfg.defaultRole, status: "active", sso: true, lastActiveAt: new Date() });
   else await db.update(memberships).set({ userId: u.id, status: "active", sso: true, inviteTokenHash: null, lastActiveAt: new Date() }).where(eq(memberships.id, m.id));
   await db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, u.id));
   await audit({ workspaceId: cfg.workspaceId, actor: id.name, actorId: u.id, action: "auth.saml_login", target: id.email, payload: { jit: !m } });
-  return issueTokens(u.id, userAgent, { amr: "sso" });
+  return { tokens: await issueTokens(u.id, userAgent, { amr: "sso" }) };
 }
 
 export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
@@ -86,7 +95,9 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
       const cfg = await ssoConfigFor(req.params.workspaceId);
       if (!cfg?.enabled) return fail("Single sign-on isn't enabled for this workspace");
       const id = await samlFinish(cfg, req.body);
-      const t = await completeSamlLogin(cfg, id, req.headers["user-agent"]);
+      const r = await completeSamlLogin(cfg, id, req.headers["user-agent"], req.log);
+      if (r.pending) return reply.redirect(`${config.WEB_URL}/verify-email?${new URLSearchParams({ email: r.pending.email, sent: r.pending.emailSent ? "1" : "0", delivery: r.pending.delivery })}`);
+      const t = r.tokens!;
       const frag = new URLSearchParams({ access_token: t.accessToken, refresh_token: t.refreshToken, workspace_id: cfg.workspaceId, redirect: id.redirect });
       return reply.redirect(`${config.WEB_URL}/auth/callback#${frag}`);
     } catch (e) {
