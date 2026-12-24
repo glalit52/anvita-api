@@ -12,7 +12,7 @@ import { workspaceRegistry } from "../src/runtime/tools/registry.js";
 import { evaluate, render, test as testExpr } from "../src/workflow/expr.js";
 import { WORKFLOW_TEMPLATES } from "../src/workflow/templates.js";
 import { validateWorkflow } from "../src/workflow/validate.js";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
@@ -171,7 +171,8 @@ describe("workflow engine", () => {
     const api = client(ctx.app, await signup(ctx.app));
     const invitation = await api.post("/v1/members", { name: "Reviewer", email: "reviewer@two-person.invalid", role: "admin" });
     const joined = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", payload: { token: invitation.body.inviteLink.split("/invite/")[1], password: "second-review-password" } });
-    const reviewer = client(ctx.app, { token: joined.json().accessToken });
+    expect(joined.json()).toMatchObject({ verificationRequired: true });
+    const reviewer = client(ctx.app, { token: (await verifyEmail(ctx.app, "reviewer@two-person.invalid")).accessToken });
     const graph = await worker(api, [n("start", "trigger", "Start"), n("review", "approval", "Review", { approvers: "Role: Admin", secondApprover: "Role: Admin" }), n("done", "end", "Done")], [e("start", "review"), e("review", "done", "approved")]);
     const result = await run(api, graph.id);
     const pending = async () => (await api.get("/v1/approvals?status=pending")).body.data[0];
