@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { connections } from "../db/schema.js";
 import { encrypt } from "../lib/crypto.js";
-import { refreshAccessToken } from "./oauth.js";
+import { OAuthGrantExpiredError, OAuthNotConfiguredError, refreshAccessToken } from "./oauth.js";
 import { connectorFor, host, zendeskSub } from "./providers.js";
 import { ApiDisabledError, ConnectorError, type Caller, type Credentials } from "./types.js";
 
@@ -35,7 +35,20 @@ export function makeCaller(appId: string, connectionId: string | null, creds: Cr
 
   const ensureFresh = async () => {
     if (creds.kind !== "oauth" || !creds.refreshToken || !creds.expiresAt || creds.expiresAt > Date.now() + 60_000) return;
-    const next = await refreshAccessToken(appId, creds);
+    let next: Partial<Credentials>;
+    try {
+      next = await refreshAccessToken(appId, creds);
+    } catch (err) {
+      // Flag the connection so Integrations stops showing it as healthy: "expired" asks the user
+      // to reconnect; "error" is a server-side setup problem that a successful renewal clears.
+      if (connectionId && (err instanceof OAuthGrantExpiredError || err instanceof OAuthNotConfiguredError)) {
+        await db.update(connections).set({ status: err instanceof OAuthGrantExpiredError ? "expired" : "error" }).where(eq(connections.id, connectionId));
+      }
+      if (err instanceof OAuthNotConfiguredError) {
+        console.error(JSON.stringify({ level: "error", msg: "oauth client missing in this process; cannot renew connector token", appId, missing: err.missing, role: process.env.ROLE ?? "all" }));
+      }
+      throw err;
+    }
     Object.assign(creds, next);
     if (connectionId) await db.update(connections).set({ credentialsEnc: encrypt(JSON.stringify(creds)), status: "healthy" }).where(eq(connections.id, connectionId));
   };
