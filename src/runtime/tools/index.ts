@@ -9,6 +9,13 @@ import type { ToolContext, ToolDef, ToolResult } from "./types.js";
 import { DOMAIN_TOOLS } from "./domain.js";
 import { assertPublicUrl } from "../../lib/net.js";
 
+/** Models sometimes wrap whole files in a Markdown fence; store the file itself. */
+export function normaliseArtifact(kind: string, content: string): string {
+  const fenced = content.trim().match(/^```[\w-]*[^\n]*\n([\s\S]*?)\n?```\s*$/);
+  const body = fenced ? fenced[1] : content;
+  return kind === "app" || kind === "dashboard" ? body.trim() : body;
+}
+
 const str = (description: string) => ({ type: "string", description });
 const appName = (id: string) => appById[id]?.name ?? id;
 
@@ -116,7 +123,11 @@ export const TOOLS: ToolDef[] = [
     action: "artifact.create",
     appId: "sandbox",
     kind: "code",
-    description: "Create a deliverable file for the user: a report/document (markdown), a spreadsheet (CSV), a chart spec (Vega-Lite JSON), or a dashboard/app (self-contained HTML). Put the full content in `content`.",
+    description:
+      "Create a deliverable file for the user: a report/document (markdown), a spreadsheet (CSV), a chart spec (Vega-Lite JSON), or a dashboard/app (HTML). Put the full content in `content`, with no Markdown code fences. " +
+      "For dashboard/app: one complete document (<!DOCTYPE html><html><head>…</head><body>…</body></html>) with all CSS and JavaScript inline and plain browser JavaScript (no JSX, no build step, no imports from local files). " +
+      "Render the visible UI in HTML so the page is never blank, even before scripts run. It previews in a sandbox: storage lasts only for the session, so keep state in variables and treat localStorage as optional; there's no login or backend, so embed any data it needs. " +
+      "Keep it compact enough to write in one go; if it's long, simplify rather than leaving it unfinished.",
     inputSchema: {
       type: "object",
       properties: {
@@ -132,8 +143,13 @@ export const TOOLS: ToolDef[] = [
     label: (i: { title: string }) => `Built ${i.title}`,
     execute: async (input: { kind: "pdf" | "doc" | "sheet" | "chart" | "dashboard" | "app"; title: string; subtitle?: string; content: string }, ctx) => {
       const mime = { pdf: "text/markdown", doc: "text/markdown", sheet: "text/csv", chart: "application/json", dashboard: "text/html", app: "text/html" }[input.kind];
+      const content = normaliseArtifact(input.kind, input.content);
+      if (mime === "text/html" && !/<\/html>\s*$/i.test(content) && /<html/i.test(content)) {
+        // A document that opens but never closes was cut off mid-write; saving it would preview blank.
+        throw new Error("The app's HTML is incomplete (it stops before </html>). Write a shorter, complete version.");
+      }
       const id = newId("art");
-      await db.insert(artifacts).values({ id, workspaceId: ctx.workspaceId, runId: ctx.runId, threadId: ctx.threadId, kind: input.kind, title: input.title, subtitle: input.subtitle ?? null, mime, sizeBytes: Buffer.byteLength(input.content), content: input.content });
+      await db.insert(artifacts).values({ id, workspaceId: ctx.workspaceId, runId: ctx.runId, threadId: ctx.threadId, kind: input.kind, title: input.title, subtitle: input.subtitle ?? null, mime, sizeBytes: Buffer.byteLength(content), content });
       return { output: { artifact_id: id, title: input.title }, summary: input.subtitle ?? input.title, credits: 5, artifactId: id };
     },
   },
