@@ -314,7 +314,7 @@ const REGWATCH = tpl(
 );
 
 const TPRM = tpl(
-  { id: "ae-vendor-risk", name: "Third-Party Risk Assessor", description: "Scores vendor security questionnaires against your requirements, flags gaps and routes high-risk vendors to the CISO.", emoji: "🧾", color: "#0F766E", category: "Compliance", apps: ["jira", "slack"], interaction: "queue" },
+  { id: "ae-vendor-risk", name: "Third-Party Risk Assessor", description: "Scores vendor security questionnaires against your requirements, flags gaps and routes high-risk vendors to the CISO.", emoji: "⚠️", color: "#0F766E", category: "Compliance", apps: ["jira", "slack"], interaction: "queue" },
   {
     trigger: "Vendor questionnaire returned",
     nodes: [
@@ -656,7 +656,7 @@ const APPOINTMENTS = tpl(
 );
 
 const PREAUTH = tpl(
-  { id: "ae-insurance-preauth", name: "Insurance Pre-Auth & Claims Assistant", description: "Checks cashless and reimbursement claims for missing documents, drafts the pre-authorisation request from the doctor's notes and tracks TPA replies.", emoji: "🧾", color: "#0E7490", category: "Healthcare", apps: ["gmail", "slack"], interaction: "queue" },
+  { id: "ae-insurance-preauth", name: "Insurance Pre-Auth & Claims Assistant", description: "Checks cashless and reimbursement claims for missing documents, drafts the pre-authorisation request from the doctor's notes and tracks TPA replies.", emoji: "📑", color: "#0E7490", category: "Healthcare", apps: ["gmail", "slack"], interaction: "queue" },
   {
     trigger: "Claim case opened",
     instructions: HEALTH_GUARD,

@@ -304,7 +304,7 @@ export async function listPacks(workspaceId: string) {
     description: p.description,
     notes: p.notes ?? null,
     installed: installed.has(p.id),
-    employees: p.templates.map((t) => templateById[t]).filter(Boolean).map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, description: t.description, apps: t.apps, interaction: t.interaction })),
+    employees: p.templates.map((t) => templateById[t]).filter(Boolean).map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, color: t.color, description: t.description, apps: t.apps, interaction: t.interaction })),
     knowledge: p.knowledge.map((k) => k.name),
     policies: p.policies.map((x) => x.name),
   }));

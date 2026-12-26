@@ -262,11 +262,11 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
       .groupBy(sql`1`)
       .orderBy(sql`1`);
     const byWorker = await db
-      .select({ workerId: runs.workerId, name: workers.name, emoji: workers.emoji, runs: sql<number>`count(*)::int`, succeeded: sql<number>`count(*) filter (where ${runs.status} = 'succeeded')::int`, credits: sql<number>`coalesce(sum(${runs.creditsUsed}),0)::int` })
+      .select({ workerId: runs.workerId, name: workers.name, emoji: workers.emoji, color: workers.color, runs: sql<number>`count(*)::int`, succeeded: sql<number>`count(*) filter (where ${runs.status} = 'succeeded')::int`, credits: sql<number>`coalesce(sum(${runs.creditsUsed}),0)::int` })
       .from(runs)
       .innerJoin(workers, eq(workers.id, runs.workerId))
       .where(and(scope, eq(runs.kind, "worker")))
-      .groupBy(runs.workerId, workers.name, workers.emoji)
+      .groupBy(runs.workerId, workers.name, workers.emoji, workers.color)
       .orderBy(sql`4 desc`);
     const [appr] = await db
       .select({
