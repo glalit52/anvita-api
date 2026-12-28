@@ -7,7 +7,7 @@ import { sha256 } from "../lib/crypto.js";
 import { newId, randomString } from "../lib/ids.js";
 import { signAccessToken } from "../plugins/auth.js";
 
-export type Amr = "pwd" | "pwd+otp" | "sso";
+export type Amr = "pwd" | "pwd+otp" | "sso" | "sso+otp";
 
 /**
  * A sign-in creates a session; each refresh rotates its token but keeps the session id, the

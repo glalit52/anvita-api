@@ -169,6 +169,13 @@
       "when": 1800180000000,
       "tag": "0023_workspace_exports",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1800720000000,
+      "tag": "0024_two_step_hardening",
+      "breakpoints": true
     }
   ]
 }

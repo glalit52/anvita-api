@@ -308,7 +308,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
           await revokeAllSessions(u.id);
           break;
         case "reset-mfa":
-          await db.update(users).set({ mfaEnabled: false, totpSecretEnc: null, totpPendingEnc: null, recoveryCodes: [] }).where(eq(users.id, u.id));
+          await db.update(users).set({ mfaEnabled: false, totpSecretEnc: null, totpPendingEnc: null, totpLastStep: null, mfaEnrolledAt: null, recoveryCodes: [], recoveryCodesAt: null }).where(eq(users.id, u.id));
           await revokeAllSessions(u.id);
           await sendEmail({ to: u.email, subject: "Your Medha 2-step verification was reset", text: `Hi ${u.name},\n\nMedha support reset 2-step verification on your account (${r}). Sign in and set it up again. If you didn't ask for this, reply to this email right away.` }).catch(() => false);
           break;
