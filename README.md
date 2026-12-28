@@ -265,6 +265,26 @@ optional `OPS_ALLOWED_IPS`), so invoices, credit grants, notifications and the w
 maintenance banner) and feature flags are stored here and enforced even if the console is down; clients
 see targeted announcements at `GET /v1/announcements` and their flags at `GET /v1/workspace/flags`.
 
+Tenant admin routes, all under `/v1/internal/ops/tenants/:id` (`src/modules/internal-ops-tenant.ts`).
+Every write takes `{ reason }` (3–500 characters), only touches rows of that workspace (any other id
+is a 404), answers 409 for an invalid state, writes the workspace's audit log and notifies its admins:
+
+| Route | Body / result |
+|---|---|
+| `PATCH /` | also `{ name, industry, domains, packs }` (validated like `PATCH /v1/workspace`; packs are installed/uninstalled with the pack logic) |
+| `POST /members` | `{ name, email, role }` (admin, builder, member or viewer; seat limit → 409 `plan_limit`) → `{ id, inviteLink, emailSent }` |
+| `PATCH /members/:memberId` | `{ role }` (never the owner's role, never to owner) |
+| `POST /members/:memberId/{deactivate,reactivate,remove,resend-invite,sign-out}` | owner can't be deactivated or removed; `resend-invite` (invited only) → `{ inviteLink, emailSent }`; `sign-out` revokes the person's sessions |
+| `POST /transfer-ownership` | `{ memberId }` (an active member who has signed in; the previous owner becomes admin) |
+| `POST /workers/:workerId/{pause,resume}` | |
+| `POST /runs/:runId/cancel` | queued or running runs only, through the same cancellation as `POST /v1/runs/:id/cancel` |
+| `POST /connections/:connectionId/{disconnect,force-reauth}` | |
+| `POST /{mcp-servers,custom-apis,channels,webhooks,policies}/:id/{enable,disable}` | |
+| `POST /api-keys/:keyId/revoke`, `/sso/unenforce`, `/scim-token/revoke`, `/model-key/remove` | |
+| `POST /subscription/{cancel,resume}` | cancel at the end of the period (not on a trial or the free plan); resume clears it |
+| `POST /exports` → `{ id }`; `GET /exports` | the Settings → Export JSON, built by a job and emailed to the owner; status `queued`, `ready` (built, not emailed), `delivered` or `failed` |
+| `GET /audit/verify` | `{ ok, checked }` for the workspace's hash-chained audit log |
+
 ## Testing
 
 ```bash
@@ -272,6 +292,12 @@ createdb anvita_test     # or set TEST_DATABASE_URL
 npm test                 # 200+ integration + unit tests against real Postgres (with pgvector)
 npm run typecheck
 ```
+
+The console's end-to-end tests seed a disposable database with
+`E2E_FIXTURES_ALLOW=1 npm run e2e:fixtures -- --out fixtures.json` (after `npm run db:migrate`): two
+workspaces ("E2E Kesar Foods", "E2E Nilgiri Pharma") with members, Workers, a queued run,
+integrations and security settings. It refuses to run without `E2E_FIXTURES_ALLOW=1` or with
+`NODE_ENV=production`, and re-running deletes and recreates them.
 
 The suite covers auth (rotation/reuse), invites and RBAC, tenant isolation, the full agent
 lifecycle (connect → approve/edit → resume; reject; deny; cancel; out-of-credits), knowledge and

@@ -193,7 +193,7 @@ async function main() {
   const out = {
     workspaces: {
       kesar: { id: kesarId, name: KESAR.name, ownerEmail: owner.email, members, workerLiveId, workerPausedId, runId, connectionId, mcpServerId, customApiId, channelId, apiKeyId, webhookId, policyId },
-      nilgiri: { id: nilgiriId, name: NILGIRI.name, workerLiveId: nilgiriWorker },
+      nilgiri: { id: nilgiriId, name: NILGIRI.name, ownerEmail: nOwner.email, workerLiveId: nilgiriWorker },
     },
   };
   const json = JSON.stringify(out, null, 2);
