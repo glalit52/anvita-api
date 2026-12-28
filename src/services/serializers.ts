@@ -1,3 +1,4 @@
+import { SYSTEM_APPS } from "../catalog/index.js";
 import type * as C from "../contracts/web.js";
 import type * as S from "../db/schema.js";
 
@@ -12,7 +13,14 @@ export function serializeMessage(m: typeof S.messages.$inferSelect): C.ChatMessa
   return { id: m.id, threadId: m.threadId, role: m.role, author: m.author, time: m.createdAt.toISOString(), createdAt: m.createdAt.toISOString(), blocks: m.blocks as C.ChatBlock[], streaming: m.streaming || undefined, runId: m.runId };
 }
 
-export function serializeThread(t: typeof S.threads.$inferSelect, msgs?: (typeof S.messages.$inferSelect)[]) {
+/** The signed-in person's own rating of an answer (feedback is per person, so it never rides on shared events). */
+export type MessageFeedbackView = { rating: S.FeedbackRating; reason: S.FeedbackReason | null; comment: string | null };
+
+export function serializeFeedback(f: typeof S.messageFeedback.$inferSelect): MessageFeedbackView {
+  return { rating: f.rating, reason: f.reason ?? null, comment: f.comment ?? null };
+}
+
+export function serializeThread(t: typeof S.threads.$inferSelect, msgs?: (typeof S.messages.$inferSelect)[], feedback?: Map<string, MessageFeedbackView>) {
   return {
     id: t.id,
     title: t.title,
@@ -24,7 +32,7 @@ export function serializeThread(t: typeof S.threads.$inferSelect, msgs?: (typeof
     unread: t.unread,
     status: t.status,
     workerId: t.workerId,
-    ...(msgs ? { messages: msgs.map(serializeMessage) } : {}),
+    ...(msgs ? { messages: msgs.map((m) => { const f = feedback?.get(m.id); return f ? { ...serializeMessage(m), feedback: f } : serializeMessage(m); }) } : {}),
   };
 }
 
@@ -33,6 +41,7 @@ export function serializeRun(r: typeof S.runs.$inferSelect) {
   return {
     id: r.id,
     kind: r.kind,
+    pausedByUser: r.pausedByUser,
     status: r.status,
     threadId: r.threadId,
     workerId: r.workerId,
@@ -51,7 +60,7 @@ export function serializeRun(r: typeof S.runs.$inferSelect) {
   };
 }
 
-export function serializeApproval(a: typeof S.approvals.$inferSelect): C.Approval & { runId: string | null; approverRole: string | null; decidedAt: string | null; expiresAt: string } {
+export function serializeApproval(a: typeof S.approvals.$inferSelect): C.Approval & { runId: string | null; approverRole: string | null; decisionNote: string | null; decidedAt: string | null; expiresAt: string } {
   const msLeft = a.expiresAt.getTime() - Date.now();
   const h = Math.floor(msLeft / 3600_000);
   const m = Math.floor((msLeft % 3600_000) / 60_000);
@@ -71,6 +80,7 @@ export function serializeApproval(a: typeof S.approvals.$inferSelect): C.Approva
     credits: a.credits,
     preview: a.preview as C.Approval["preview"],
     threadId: a.threadId ?? undefined,
+    decisionNote: a.decisionNote,
     decidedBy: a.decidedBy ?? undefined,
     decidedAt: iso(a.decidedAt),
     runId: a.runId,
@@ -83,12 +93,14 @@ export function serializeMember(m: typeof S.memberships.$inferSelect): C.Member 
 }
 
 export function serializeConnection(c: typeof S.connections.$inferSelect): C.Connection & { id: string; hasCredentials: boolean; mode: "live" | "demo"; account: string | null; statusDetail: string | null } {
-  return { id: c.id, appId: c.appId, scope: c.scope, connectedBy: c.connectedByName, connectedAt: c.createdAt.toISOString(), status: c.status, sharedWith: c.sharedWith.length ? c.sharedWith : undefined, actionsUsed30d: c.actionsUsed30d, hasCredentials: !!c.credentialsEnc, mode: c.mode, account: c.account, statusDetail: c.statusDetail };
+  return { id: c.id, appId: c.appId, scope: c.scope, connectedBy: c.connectedByName, connectedAt: c.createdAt.toISOString(), status: SYSTEM_APPS.has(c.appId) || c.credentialsEnc ? c.status : "error", sharedWith: c.sharedWith.length ? c.sharedWith : undefined, actionsUsed30d: c.actionsUsed30d, hasCredentials: !!c.credentialsEnc, mode: SYSTEM_APPS.has(c.appId) ? "live" : c.mode, account: c.account, statusDetail: c.statusDetail };
 }
 
 export function serializeWorker(w: typeof S.workers.$inferSelect, stats?: { runs30d: number; successRate: number; avgCredits: number; lastRun: Date | null }): C.Worker & Record<string, unknown> {
   return {
     id: w.id,
+    rolloutPercent: w.rolloutPercent,
+    baselineVersion: w.baselineVersion,
     name: w.name,
     description: w.description,
     instructions: w.instructions,
@@ -118,12 +130,12 @@ export function serializeWorker(w: typeof S.workers.$inferSelect, stats?: { runs
   };
 }
 
-export function serializeKb(kb: typeof S.knowledgeBases.$inferSelect, sources: (typeof S.kbSources.$inferSelect)[], counts: { docs: number; chunks: number }): C.KnowledgeBase {
+export function serializeKb(kb: typeof S.knowledgeBases.$inferSelect, sources: (typeof S.kbSources.$inferSelect & { docs?: number })[], counts: { docs: number; chunks: number }): C.KnowledgeBase {
   return {
     id: kb.id,
     name: kb.name,
     description: kb.description,
-    sources: sources.map((s) => ({ appId: s.appId, label: s.label, docs: 0, status: s.status, lastSync: s.lastSyncAt ? s.lastSyncAt.toISOString() : "never" })),
+    sources: sources.map((s) => ({ appId: s.appId, label: s.label, docs: s.docs ?? 0, status: s.status, lastSync: s.lastSyncAt ? s.lastSyncAt.toISOString() : "never" })),
     docs: counts.docs,
     chunks: counts.chunks,
     usedBy: kb.usedBy,
@@ -167,7 +179,7 @@ export function serializeQueueItem(q: typeof S.queueItems.$inferSelect): C.Queue
   return { id: q.id, workerId: q.workerId, ref: q.ref, title: q.title, source: q.source, status: q.status, confidence: q.confidence, amount: q.amount ?? undefined, assignee: q.assignee ?? undefined, updatedAt: q.updatedAt.toISOString(), fields: q.fields };
 }
 
-export function serializeInbox(c: typeof S.inboxConversations.$inferSelect): C.InboxConversation & { status: string; assignee: string | null; notes: string } {
+export function serializeInbox(c: typeof S.inboxConversations.$inferSelect): C.InboxConversation & { status: string; assignee: string | null; waitingSince: string; notes: string } {
   const mins = Math.max(0, Math.round((Date.now() - c.waitingSince.getTime()) / 60_000));
   return {
     id: c.id,
@@ -178,6 +190,7 @@ export function serializeInbox(c: typeof S.inboxConversations.$inferSelect): C.I
     reason: c.reason,
     sentiment: c.sentiment,
     language: c.language,
+    waitingSince: c.waitingSince.toISOString(),
     waiting: mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h`,
     summary: c.summary,
     transcript: c.transcript,
@@ -187,8 +200,8 @@ export function serializeInbox(c: typeof S.inboxConversations.$inferSelect): C.I
   };
 }
 
-export function serializeEvalCase(e: typeof S.evalCases.$inferSelect): C.EvalCase {
-  return { id: e.id, input: e.input, expected: e.expected, category: e.category, score: e.score, pass: e.pass, ms: e.ms };
+export function serializeEvalCase(e: typeof S.evalCases.$inferSelect): C.EvalCase & { lastRunAt: string | null } {
+  return { id: e.id, input: e.input, expected: e.expected, category: e.category, lastRunAt: iso(e.lastRunAt), score: e.score, pass: e.pass, ms: e.ms };
 }
 
 export function serializeUser(u: typeof S.users.$inferSelect): C.Profile & { id: string } {

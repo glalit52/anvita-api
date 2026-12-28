@@ -1,10 +1,22 @@
+import { vi } from "vitest";
+import { saveConnection } from "../src/services/connections.js";
+import { SYSTEM_APPS } from "../src/catalog/index.js";
+import type { Session } from "./helpers.js";
+
+vi.mock("../src/connectors/index.js", async (original) => ({
+  ...await original<typeof import("../src/connectors/index.js")>(),
+  testConnection: async () => "Verified test account",
+  runLive: async (_appId: string, action: string, input: Record<string, unknown>) => toolResult(action, input),
+}));
+
+export async function connectFixture(session: Session, appId: string) {
+  if (SYSTEM_APPS.has(appId)) return;
+  await saveConnection({ workspaceId: session.workspaceId, userId: session.userId, userName: "Test Owner", appId, scope: "workspace", credentials: { kind: "api_key", fields: { token: "test-only" } } });
+}
+
 import { createHash } from "node:crypto";
 
-/**
- * Deterministic sample data used by the demo connector driver, so the product is fully usable
- * (and testable) before real OAuth apps are configured. Every response is flagged `demo: true`
- * so the model and UI never mistake it for customer data.
- */
+
 
 function rng(seed: string) {
   let h = createHash("sha256").update(seed).digest().readUInt32LE(0);
@@ -20,7 +32,7 @@ const CITIES = ["Mumbai", "Bengaluru", "Chennai", "Delhi", "Hyderabad", "Pune", 
 const PRODUCTS = ["Kaju Katli 500g", "Soan Papdi 250g", "Diwali Gift Hamper", "Kesar Pista Barfi", "Dry Fruit Box", "Motichoor Ladoo 1kg"];
 const COMPANIES = ["Taj Hotels", "Infosys", "Tata Consumer", "Zomato", "Swiggy", "HDFC Bank", "Reliance Retail", "Nykaa"];
 
-export function demoData(action: string, input: Record<string, unknown>): Record<string, unknown> {
+function toolResult(action: string, input: Record<string, unknown>): Record<string, unknown> {
   const r = rng(`${action}:${JSON.stringify(input)}`);
   const n = (min: number, max: number) => Math.round(min + r() * (max - min));
   const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];

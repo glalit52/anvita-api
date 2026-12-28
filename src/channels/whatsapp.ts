@@ -23,6 +23,7 @@ export async function verifyTokenMatches(token: string) {
 export interface WaChange {
   value: {
     metadata: { phone_number_id: string; display_phone_number?: string };
+    statuses?: { id: string; status: string }[];
     contacts?: { wa_id: string; profile?: { name?: string } }[];
     messages?: { id: string; from: string; type: string; text?: { body: string }; button?: { text: string; payload?: string }; interactive?: { button_reply?: { id?: string; title: string }; list_reply?: { title: string } } }[];
   };
@@ -45,7 +46,7 @@ export async function handleWhatsAppMessage(change: WaChange, log: FastifyBaseLo
       const [, approvalId, decision] = choice.split(":");
       const who = await deciderFor(conn.workspaceId, { phone: m.from });
       if (!who) {
-        await sendWhatsApp(conn, m.from, "This number isn't linked to an Anvita member. Add it in Settings → Profile.");
+        await sendWhatsApp(conn, m.from, "This number isn't linked to a Medha member. Add it in Settings → Profile.");
         continue;
       }
       try {

@@ -1,7 +1,7 @@
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { config } from "../config.js";
 import { db, type Tx } from "../db/client.js";
-import { invoices, providerPlans, subscriptions, workspaces } from "../db/schema.js";
+import { invoices, paymentConfirmations, providerPlans, subscriptions, workspaces } from "../db/schema.js";
 import { badRequest } from "../lib/errors.js";
 import { audit } from "./audit.js";
 import { getBalance, grant } from "./credits.js";
@@ -64,19 +64,32 @@ export async function activatePeriod(workspaceId: string, o: { plan: PlanId; int
   const before = await getSubscription(workspaceId);
   const invoiceRef = o.paymentRef ? `${o.provider}:${o.paymentRef}` : null;
   const price = periodPrice(plan, o.interval);
-  // Already processed this payment? (webhook retries, or checkout + webhook both confirming)
+  // Already processed this payment? Checkout verification, reconciliation and webhooks can all
+  // confirm the same payment, possibly at once: the claim row lets exactly one of them apply it.
   if (invoiceRef) {
     const [seen] = await db.select({ id: invoices.id }).from(invoices).where(eq(invoices.providerRef, invoiceRef));
     if (seen) return before;
+    const [claimed] = await db.insert(paymentConfirmations).values({ ref: invoiceRef, workspaceId }).onConflictDoNothing().returning();
+    if (!claimed) return before;
   }
-  if (price > 0) await issueInvoice({ workspaceId, kind: "subscription", description: `Anvita ${plan.name} plan — ${o.interval === "year" ? "annual" : "monthly"} subscription`, subtotal: price, status: o.invoiceStatus ?? "paid", providerRef: invoiceRef, periodStart: o.start ?? new Date(), periodEnd: o.end ?? addPeriod(o.start ?? new Date(), o.interval) });
+  try {
+    return await applyPeriod(workspaceId, o, before, invoiceRef, price);
+  } catch (err) {
+    if (invoiceRef) await db.delete(paymentConfirmations).where(eq(paymentConfirmations.ref, invoiceRef)).catch(() => {});
+    throw err;
+  }
+}
+
+async function applyPeriod(workspaceId: string, o: Parameters<typeof activatePeriod>[1], before: Sub, invoiceRef: string | null, price: number) {
+  const plan = planById[o.plan];
+  if (price > 0) await issueInvoice({ workspaceId, kind: "subscription", description: `Medha ${plan.name} plan — ${o.interval === "year" ? "annual" : "monthly"} subscription`, subtotal: price, status: o.invoiceStatus ?? "paid", providerRef: invoiceRef, periodStart: o.start ?? new Date(), periodEnd: o.end ?? addPeriod(o.start ?? new Date(), o.interval) });
   const start = o.start ?? new Date();
   const end = o.end ?? addPeriod(start, o.interval);
   // Switching paid subscriptions: stop the old one at the provider.
   if (before.providerRef && o.providerRef && before.providerRef !== o.providerRef) await cancelAtProvider(before, true).catch(() => {});
   const [s] = await db
     .update(subscriptions)
-    .set({ plan: o.plan, interval: o.interval, provider: o.provider, providerRef: o.providerRef ?? null, status: "active", currentPeriodStart: start, currentPeriodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, pendingPlan: null, updatedAt: new Date() })
+    .set({ plan: o.plan, interval: o.interval, provider: o.provider, providerRef: o.providerRef ?? null, status: "active", currentPeriodStart: start, currentPeriodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, pendingPlan: null, pendingRef: null, updatedAt: new Date() })
     .where(eq(subscriptions.workspaceId, workspaceId))
     .returning();
   await grant(workspaceId, plan.credits * (o.interval === "year" ? 12 : 1), "plan_grant", { plan: plan.id, interval: o.interval, period: start.toISOString() });
@@ -89,7 +102,7 @@ export async function activatePeriod(workspaceId: string, o: { plan: PlanId; int
 export async function downgradeToStarter(workspaceId: string, reason: string) {
   const now = new Date();
   const end = addPeriod(now, "month");
-  await db.update(subscriptions).set({ plan: "starter", interval: "month", status: "active", provider: "free", providerRef: null, currentPeriodStart: now, currentPeriodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, pendingPlan: null, updatedAt: now }).where(eq(subscriptions.workspaceId, workspaceId));
+  await db.update(subscriptions).set({ plan: "starter", interval: "month", status: "active", provider: "free", providerRef: null, currentPeriodStart: now, currentPeriodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, pendingPlan: null, pendingRef: null, updatedAt: now }).where(eq(subscriptions.workspaceId, workspaceId));
   await grant(workspaceId, planById.starter.credits, "plan_grant", { plan: "starter", period: now.toISOString() });
   await setWorkspacePlan(workspaceId, "starter", end);
   await audit({ workspaceId, actor: "Billing", actorType: "system", action: "billing.downgraded", target: `Starter (${reason})` });
@@ -99,7 +112,7 @@ export async function downgradeToStarter(workspaceId: string, reason: string) {
 
 // ─── Providers ─────────────────────────────────────────────────────────────────
 
-async function provider<T>(url: string, init: { method?: string; auth: string; form?: Record<string, string>; json?: unknown }): Promise<T> {
+export async function provider<T>(url: string, init: { method?: string; auth: string; form?: Record<string, string>; json?: unknown }): Promise<T> {
   const res = await fetch(url, {
     method: init.method ?? "POST",
     headers: { Authorization: init.auth, ...(init.form ? { "Content-Type": "application/x-www-form-urlencoded" } : init.json ? { "Content-Type": "application/json" } : {}) },
@@ -110,14 +123,14 @@ async function provider<T>(url: string, init: { method?: string; auth: string; f
   if (!res.ok) throw badRequest(`Payment provider error: ${data.error?.description ?? data.error?.message ?? res.status}`);
   return data;
 }
-const rzpAuth = () => `Basic ${Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64")}`;
-const stripeAuth = () => `Bearer ${config.STRIPE_SECRET_KEY}`;
+export const rzpAuth = () => `Basic ${Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64")}`;
+export const stripeAuth = () => `Bearer ${config.STRIPE_SECRET_KEY}`;
 
 async function razorpayPlanId(planId: PlanId, interval: Interval, amountPaise: number) {
-  const key = `razorpay:${planId}:${interval}:${amountPaise}`;
+  const key = `razorpay:medha:${planId}:${interval}:${amountPaise}`;
   const [hit] = await db.select().from(providerPlans).where(eq(providerPlans.key, key));
   if (hit) return hit.providerId;
-  const plan = await provider<{ id: string }>("https://api.razorpay.com/v1/plans", { auth: rzpAuth(), json: { period: interval === "year" ? "yearly" : "monthly", interval: 1, item: { name: `Anvita ${planById[planId].name} (${interval}ly)`, amount: amountPaise, currency: config.BILLING_CURRENCY.toUpperCase() } } });
+  const plan = await provider<{ id: string }>("https://api.razorpay.com/v1/plans", { auth: rzpAuth(), json: { period: interval === "year" ? "yearly" : "monthly", interval: 1, item: { name: `Medha ${planById[planId].name} (${interval}ly)`, amount: amountPaise, currency: config.BILLING_CURRENCY.toUpperCase() } } });
   await db.insert(providerPlans).values({ key, providerId: plan.id }).onConflictDoNothing();
   return plan.id;
 }
@@ -168,13 +181,14 @@ export async function subscribe(workspaceId: string, o: { plan: PlanId; interval
   if (via === "razorpay") {
     const planId = await razorpayPlanId(o.plan, o.interval, amount);
     const sub = await provider<{ id: string; short_url: string }>("https://api.razorpay.com/v1/subscriptions", { auth: rzpAuth(), json: { plan_id: planId, total_count: o.interval === "year" ? 10 : 120, quantity: 1, customer_notify: 1, notes } });
+    await db.update(subscriptions).set({ pendingRef: `razorpay:${sub.id}` }).where(eq(subscriptions.workspaceId, workspaceId));
     return { mode: "checkout" as const, provider: "razorpay" as const, subscriptionId: sub.id, keyId: config.RAZORPAY_KEY_ID, url: sub.short_url };
   }
   const session = await provider<{ id: string; url: string }>("https://api.stripe.com/v1/checkout/sessions", {
     auth: stripeAuth(),
     form: {
       mode: "subscription",
-      success_url: `${config.WEB_URL}/settings/billing?checkout=success`,
+      success_url: `${config.WEB_URL}/settings/billing?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${config.WEB_URL}/settings/billing?checkout=cancelled`,
       client_reference_id: workspaceId,
       "metadata[workspaceId]": workspaceId,
@@ -187,10 +201,11 @@ export async function subscribe(workspaceId: string, o: { plan: PlanId; interval
       "line_items[0][price_data][currency]": config.BILLING_CURRENCY.toLowerCase(),
       "line_items[0][price_data][unit_amount]": String(amount),
       "line_items[0][price_data][recurring][interval]": o.interval,
-      "line_items[0][price_data][product_data][name]": `Anvita ${plan.name}`,
+      "line_items[0][price_data][product_data][name]": `Medha ${plan.name}`,
     },
   });
-  return { mode: "checkout" as const, provider: "stripe" as const, url: session.url };
+  await db.update(subscriptions).set({ pendingRef: `stripe:${session.id}` }).where(eq(subscriptions.workspaceId, workspaceId));
+  return { mode: "checkout" as const, provider: "stripe" as const, sessionId: session.id, url: session.url };
 }
 
 export async function cancelSubscription(workspaceId: string, actor: string) {
@@ -266,7 +281,90 @@ export async function handleRazorpaySubscriptionEvent(event: string, p: RzpPaylo
 
 async function markPastDue(prov: "stripe" | "razorpay", ref: string) {
   const [s] = await db.update(subscriptions).set({ status: "past_due", updatedAt: new Date() }).where(and(eq(subscriptions.provider, prov), eq(subscriptions.providerRef, ref))).returning();
-  if (s) await notify({ workspaceId: s.workspaceId, appId: "anvita", title: "Payment for your Anvita subscription failed — update your payment method", meta: "Billing · just now", href: "/settings/billing", minRole: "admin" });
+  if (s) await notify({ workspaceId: s.workspaceId, appId: "anvita", title: "Payment for your Medha subscription failed — update your payment method", meta: "Billing · just now", href: "/settings/billing", minRole: "admin" });
+}
+
+// ─── Confirming with the provider (works without webhooks) ─────────────────────
+
+export type Confirmation = { status: "paid" | "pending" | "failed"; plan?: PlanId };
+type StripeInvoice = { id: string; status?: string; lines?: { data?: { period?: { start: number; end: number } }[] } };
+export type StripeSubscription = { id: string; status: string; metadata?: Record<string, string>; latest_invoice?: StripeInvoice | string | null; current_period_start?: number; current_period_end?: number; items?: { data?: { current_period_start?: number; current_period_end?: number }[] } };
+type RzpSubscription = { id: string; status: string; notes?: Record<string, string> | []; current_start?: number | null; current_end?: number | null };
+type RzpInvoice = { id: string; status: string; payment_id?: string | null; billing_start?: number | null; billing_end?: number | null };
+type RzpPayment = { id: string; status: string; amount: number };
+
+const fromUnix = (s?: number | null) => (s ? new Date(s * 1000) : undefined);
+const asPlan = (p: string | undefined): PlanId | null => (p && planById[p as PlanId] ? (p as PlanId) : null);
+const asInterval = (i: string | undefined): Interval => (i === "year" ? "year" : "month");
+const notesOf = (n: RzpSubscription["notes"]): Record<string, string> => (n && !Array.isArray(n) ? n : {});
+
+/** Forget a checkout that will never complete (expired, cancelled) so the pending plan clears. */
+export async function clearPendingCheckout(workspaceId: string, ref: string) {
+  await db.update(subscriptions).set({ pendingPlan: null, pendingRef: null, updatedAt: new Date() }).where(and(eq(subscriptions.workspaceId, workspaceId), eq(subscriptions.pendingRef, ref)));
+}
+
+/** Apply a Stripe subscription's latest paid invoice: the first payment or a renewal. */
+export async function applyStripeSubscription(workspaceId: string, sub: StripeSubscription, fallbackMeta: Record<string, string> = {}): Promise<Confirmation> {
+  const meta = { ...fallbackMeta, ...(sub.metadata ?? {}) };
+  const plan = asPlan(meta.plan);
+  if (meta.workspaceId !== workspaceId || !plan) throw badRequest("This Stripe subscription doesn't belong to this workspace");
+  const inv = sub.latest_invoice && typeof sub.latest_invoice === "object" ? sub.latest_invoice : null;
+  if (inv?.status === "paid") {
+    const period = inv.lines?.data?.[0]?.period;
+    const item = sub.items?.data?.[0];
+    await activatePeriod(workspaceId, { plan, interval: asInterval(meta.interval), provider: "stripe", providerRef: sub.id, paymentRef: inv.id, start: fromUnix(period?.start ?? item?.current_period_start ?? sub.current_period_start), end: fromUnix(period?.end ?? item?.current_period_end ?? sub.current_period_end) });
+    return { status: "paid", plan };
+  }
+  if (sub.status === "canceled" || sub.status === "incomplete_expired") return { status: "failed", plan };
+  return { status: "pending", plan };
+}
+
+/**
+ * Confirm a Razorpay subscription for this workspace. With `paymentId` (Checkout handler, after
+ * its signature checked out) that payment starts the period; otherwise every paid invoice of the
+ * subscription is applied in order, which also picks up renewals.
+ */
+export async function confirmRazorpaySubscription(workspaceId: string, subscriptionId: string, paymentId?: string): Promise<Confirmation> {
+  const sub = await provider<RzpSubscription>(`https://api.razorpay.com/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "GET", auth: rzpAuth() });
+  const notes = notesOf(sub.notes);
+  const plan = asPlan(notes.plan);
+  if (notes.workspaceId !== workspaceId || !plan) throw badRequest("This Razorpay subscription doesn't belong to this workspace");
+  const interval = asInterval(notes.interval);
+  let applied = false;
+  if (paymentId) {
+    const pay = await provider<RzpPayment>(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, { method: "GET", auth: rzpAuth() });
+    if (pay.status === "captured") {
+      await activatePeriod(workspaceId, { plan, interval, provider: "razorpay", providerRef: sub.id, paymentRef: pay.id, start: fromUnix(sub.current_start), end: fromUnix(sub.current_end) });
+      applied = true;
+    }
+  } else {
+    const { items = [] } = await provider<{ items?: RzpInvoice[] }>(`https://api.razorpay.com/v1/invoices?subscription_id=${encodeURIComponent(sub.id)}&count=25`, { method: "GET", auth: rzpAuth() });
+    const paid = items.filter((i) => i.status === "paid" && i.payment_id).sort((a, b) => (a.billing_start ?? 0) - (b.billing_start ?? 0));
+    for (const i of paid) await activatePeriod(workspaceId, { plan, interval, provider: "razorpay", providerRef: sub.id, paymentRef: i.payment_id!, start: fromUnix(i.billing_start), end: fromUnix(i.billing_end) });
+    applied = paid.length > 0;
+  }
+  if (applied) return { status: "paid", plan };
+  if (["cancelled", "completed", "expired"].includes(sub.status)) {
+    await clearPendingCheckout(workspaceId, `razorpay:${sub.id}`);
+    return { status: "failed", plan };
+  }
+  return { status: "pending", plan };
+}
+
+/** Bring an active paid subscription up to date with the provider: renewals, failures, cancellations. */
+export async function syncProviderSubscription(s: Sub) {
+  if (!s.providerRef) return;
+  if (s.provider === "stripe" && config.STRIPE_SECRET_KEY) {
+    const sub = await provider<StripeSubscription>(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(s.providerRef)}?expand[]=latest_invoice`, { method: "GET", auth: stripeAuth() });
+    if (sub.status === "canceled" || sub.status === "incomplete_expired") return downgradeToStarter(s.workspaceId, "subscription ended");
+    const r = await applyStripeSubscription(s.workspaceId, sub);
+    if (r.status !== "paid" && (sub.status === "past_due" || sub.status === "unpaid")) await markPastDue("stripe", sub.id);
+  } else if (s.provider === "razorpay" && config.RAZORPAY_KEY_ID && config.RAZORPAY_KEY_SECRET) {
+    const r = await confirmRazorpaySubscription(s.workspaceId, s.providerRef);
+    const sub = await provider<RzpSubscription>(`https://api.razorpay.com/v1/subscriptions/${encodeURIComponent(s.providerRef)}`, { method: "GET", auth: rzpAuth() });
+    if (["cancelled", "completed", "expired"].includes(sub.status)) return downgradeToStarter(s.workspaceId, "subscription ended");
+    if (r.status !== "paid" && (sub.status === "halted" || sub.status === "pending")) await markPastDue("razorpay", sub.id);
+  }
 }
 
 // ─── Daily cycle ───────────────────────────────────────────────────────────────
@@ -277,6 +375,11 @@ const GRACE_DAYS = 7;
 export async function billingCycle(now = new Date()) {
   const due = await db.select().from(subscriptions).where(lt(subscriptions.currentPeriodEnd, now));
   for (const s of due) {
+    if (!s.cancelAtPeriodEnd && s.status !== "trialing" && (s.provider === "stripe" || s.provider === "razorpay") && s.providerRef) {
+      await syncProviderSubscription(s).catch(() => {});
+      const [fresh] = await db.select().from(subscriptions).where(eq(subscriptions.workspaceId, s.workspaceId));
+      if (!fresh || fresh.provider !== s.provider || fresh.currentPeriodEnd > now) continue;
+    }
     if (s.status === "trialing") await downgradeToStarter(s.workspaceId, "trial ended");
     else if (s.cancelAtPeriodEnd) await downgradeToStarter(s.workspaceId, "subscription cancelled");
     else if (s.provider === "free") {

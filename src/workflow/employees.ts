@@ -148,7 +148,7 @@ const TDS = tpl(
       { id: "x1", kind: "tool", title: "Compute TDS", subtitle: "tax.tds.compute", appId: "anvita", at: [1, 3], config: { action: "tax.tds.compute", "input.payments": "{{ steps.a1.payments }}" } },
       { id: "f1", kind: "tool", title: "Challan & 26Q workbook", subtitle: "artifact.create", appId: "sandbox", at: [1, 4], config: { action: "artifact.create", "input.kind": "sheet", "input.title": "TDS {{ date(days_ago(5)) }}", "input.content": "{{ json(steps.x1.rows) }}" } },
       { id: "ap1", kind: "approval", title: "Finance head sign-off", subtitle: "Owner · 72h", at: [1, 5], config: { approvers: "Role: Owner", timeout: "72h", preview: { "Total TDS": "{{ inr(steps.x1.totalTds) }}", Payments: "{{ len(steps.x1.rows) }}", "Due": "7th of this month (Challan 281)" } } },
-      { id: "s1", kind: "send", title: "Payment reminder", appId: "slack", at: [1, 6], config: { channel: "slack", to: "#tax", message: "TDS of {{ inr(steps.x1.totalTds) }} approved — deposit via Challan 281 by the 7th. Workbook attached in Anvita." } },
+      { id: "s1", kind: "send", title: "Payment reminder", appId: "slack", at: [1, 6], config: { channel: "slack", to: "#tax", message: "TDS of {{ inr(steps.x1.totalTds) }} approved — deposit via Challan 281 by the 7th. Workbook attached in Medha." } },
     ],
     edges: [e("t1", "p1"), e("p1", "a1"), e("a1", "x1"), e("x1", "f1"), e("f1", "ap1"), e("ap1", "s1", "approved")],
   },
@@ -161,7 +161,7 @@ const CALENDAR = tpl(
     nodes: [
       { id: "t1", kind: "trigger", title: "1st of the month", subtitle: "Schedule", at: [1, 0], config: { triggerType: "schedule", cron: "0 9 1 * *", timezone: "Asia/Kolkata" } },
       { id: "c1", kind: "tool", title: "This month's due dates", subtitle: "compliance.calendar", appId: "anvita", at: [1, 1], config: { action: "compliance.calendar", "input.gstScheme": "{{ trigger.gst_scheme ?? 'monthly' }}", "input.company": "{{ trigger.company ?? true }}", "input.employees": true, "input.tdsDeductor": true } },
-      { id: "m1", kind: "map", title: "Add to calendar", subtitle: "gcal.events.create", at: [1, 2], config: { items: "{{ steps.c1.items }}", mode: "tool", action: "gcal.events.create", "input.title": "Due: {{ item.form }} — {{ item.obligation }}", "input.start": "{{ item.date }}T10:00:00+05:30", "input.description": "{{ item.law }} · for {{ item.for }}. Added by Anvita.", concurrency: 4, onError: "continue" } },
+      { id: "m1", kind: "map", title: "Add to calendar", subtitle: "gcal.events.create", at: [1, 2], config: { items: "{{ steps.c1.items }}", mode: "tool", action: "gcal.events.create", "input.title": "Due: {{ item.form }} — {{ item.obligation }}", "input.start": "{{ item.date }}T10:00:00+05:30", "input.description": "{{ item.law }} · for {{ item.for }}. Added by Medha.", concurrency: 4, onError: "continue" } },
       { id: "s1", kind: "send", title: "Post the calendar", appId: "slack", at: [1, 3], config: { channel: "slack", to: "#finance", message: "*Compliance calendar — {{ steps.c1.month }}*\n{{ join(steps.c1.items, '\\n') }}" } },
     ],
     edges: [e("t1", "c1"), e("c1", "m1"), e("m1", "s1")],
@@ -314,7 +314,7 @@ const REGWATCH = tpl(
 );
 
 const TPRM = tpl(
-  { id: "ae-vendor-risk", name: "Third-Party Risk Assessor", description: "Scores vendor security questionnaires against your requirements, flags gaps and routes high-risk vendors to the CISO.", emoji: "🧾", color: "#0F766E", category: "Compliance", apps: ["jira", "slack"], interaction: "queue" },
+  { id: "ae-vendor-risk", name: "Third-Party Risk Assessor", description: "Scores vendor security questionnaires against your requirements, flags gaps and routes high-risk vendors to the CISO.", emoji: "⚠️", color: "#0F766E", category: "Compliance", apps: ["jira", "slack"], interaction: "queue" },
   {
     trigger: "Vendor questionnaire returned",
     nodes: [
@@ -656,7 +656,7 @@ const APPOINTMENTS = tpl(
 );
 
 const PREAUTH = tpl(
-  { id: "ae-insurance-preauth", name: "Insurance Pre-Auth & Claims Assistant", description: "Checks cashless and reimbursement claims for missing documents, drafts the pre-authorisation request from the doctor's notes and tracks TPA replies.", emoji: "🧾", color: "#0E7490", category: "Healthcare", apps: ["gmail", "slack"], interaction: "queue" },
+  { id: "ae-insurance-preauth", name: "Insurance Pre-Auth & Claims Assistant", description: "Checks cashless and reimbursement claims for missing documents, drafts the pre-authorisation request from the doctor's notes and tracks TPA replies.", emoji: "📑", color: "#0E7490", category: "Healthcare", apps: ["gmail", "slack"], interaction: "queue" },
   {
     trigger: "Claim case opened",
     instructions: HEALTH_GUARD,

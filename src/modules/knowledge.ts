@@ -36,10 +36,12 @@ async function kbWithCounts(workspaceId: string, ids?: string[]) {
   const kbs = await db.select().from(knowledgeBases).where(and(eq(knowledgeBases.workspaceId, workspaceId), ...(ids ? [inArray(knowledgeBases.id, ids)] : []))).orderBy(asc(knowledgeBases.createdAt));
   if (!kbs.length) return [];
   const kbIds = kbs.map((k) => k.id);
-  const sources = await db.select().from(kbSources).where(inArray(kbSources.kbId, kbIds));
+  const sources = await db.select({ source: kbSources, docs: sql<number>`count(${kbDocuments.id})::int` }).from(kbSources)
+    .leftJoin(kbDocuments, eq(kbDocuments.sourceId, kbSources.id))
+    .where(inArray(kbSources.kbId, kbIds)).groupBy(kbSources.id);
   const counts = await db.select({ kbId: kbDocuments.kbId, docs: sql<number>`count(*)::int`, chunks: sql<number>`coalesce(sum(${kbDocuments.chunks}),0)::int` }).from(kbDocuments).where(inArray(kbDocuments.kbId, kbIds)).groupBy(kbDocuments.kbId);
   const byKb = new Map(counts.map((c) => [c.kbId, c]));
-  return kbs.map((k) => serializeKb(k, sources.filter((s) => s.kbId === k.id), byKb.get(k.id) ?? { docs: 0, chunks: 0 }));
+  return kbs.map((k) => serializeKb(k, sources.filter((s) => s.source.kbId === k.id).map((s) => ({ ...s.source, docs: s.docs })), byKb.get(k.id) ?? { docs: 0, chunks: 0 }));
 }
 
 export const knowledgeRoutes: FastifyPluginAsyncZod = async (app) => {
@@ -72,11 +74,12 @@ export const knowledgeRoutes: FastifyPluginAsyncZod = async (app) => {
     return reply.status(204).send();
   });
 
-  /** Register a connected source (Drive folder, website, Notion space…). Sync is performed by connector drivers. */
-  app.post("/knowledge-bases/:id/sources", { preHandler: app.authorize("knowledge:write"), schema: { tags, params: idParam, body: z.object({ appId: z.string(), label: z.string().max(200) }) } }, async (req, reply) => {
+  /** Index source content supplied by an authenticated importer. */
+  app.post("/knowledge-bases/:id/sources", { preHandler: app.authorize("knowledge:write"), schema: { tags, params: idParam, body: z.object({ appId: z.string(), label: z.string().trim().min(1).max(200), content: z.string().trim().min(1).max(2_000_000), url: z.string().url().optional() }) } }, async (req, reply) => {
     const a = auth(req);
     assertFound((await db.select().from(knowledgeBases).where(and(eq(knowledgeBases.id, req.params.id), eq(knowledgeBases.workspaceId, a.workspaceId))))[0], "Knowledge base");
-    await db.insert(kbSources).values({ id: newId("kbs"), kbId: req.params.id, workspaceId: a.workspaceId, appId: req.body.appId, label: req.body.label, status: "synced", lastSyncAt: new Date() });
+    const { appId, label, content, url } = req.body;
+    await ingestDocument({ workspaceId: a.workspaceId, kbId: req.params.id, title: label, content, url, source: { appId, label } });
     return reply.status(201).send((await kbWithCounts(a.workspaceId, [req.params.id]))[0]);
   });
 
@@ -138,9 +141,12 @@ export const knowledgeRoutes: FastifyPluginAsyncZod = async (app) => {
     return reply.status(202).send({ queued: true });
   });
 
+  const visibleMemory = (workspaceId: string, userId: string | null) =>
+    and(eq(memories.workspaceId, workspaceId), sql`(${memories.scope} <> 'user' or ${memories.scopeId} = ${userId})`);
+
   app.get("/memories", { preHandler: app.authorize("workspace:read"), schema: { tags: ["memory"], querystring: z.object({ q: z.string().optional(), scope: z.string().optional(), type: z.string().optional() }) } }, async (req) => {
     const a = auth(req);
-    const conds = [eq(memories.workspaceId, a.workspaceId)];
+    const conds = [visibleMemory(a.workspaceId, a.userId)];
     if (req.query.q) conds.push(sql`${memories.content} ilike ${`%${req.query.q}%`}`);
     if (req.query.scope) conds.push(eq(memories.scope, req.query.scope as "workspace"));
     if (req.query.type) conds.push(eq(memories.type, req.query.type as "fact"));
@@ -151,21 +157,24 @@ export const knowledgeRoutes: FastifyPluginAsyncZod = async (app) => {
   const memType = z.enum(["fact", "preference", "glossary", "person", "process"]);
   app.post("/memories", { preHandler: app.authorize("memory:write"), schema: { tags: ["memory"], body: z.object({ content: z.string().trim().min(1).max(1000), scope: z.enum(["workspace", "user", "worker"]).default("workspace"), type: memType.default("fact") }) } }, async (req, reply) => {
     const a = auth(req);
+    if (req.body.scope === "user" && !a.userId) throw badRequest("Sign in to save personal memory");
     const [m] = await db.insert(memories).values({ id: newId("mem"), workspaceId: a.workspaceId, ...req.body, scopeId: req.body.scope === "user" ? a.userId : null, source: `Added by ${a.userName}` }).returning();
     return reply.status(201).send(serializeMemory(m));
   });
 
   app.patch("/memories/:id", { preHandler: app.authorize("memory:write"), schema: { tags: ["memory"], params: idParam, body: z.object({ content: z.string().trim().min(1).max(1000).optional(), type: memType.optional(), scope: z.enum(["workspace", "user", "worker"]).optional() }) } }, async (req) => {
     const a = auth(req);
-    const [m] = await db.update(memories).set(req.body).where(and(eq(memories.id, req.params.id), eq(memories.workspaceId, a.workspaceId))).returning();
+    if (req.body.scope === "user" && !a.userId) throw badRequest("Sign in to save personal memory");
+    const scopeId = req.body.scope === "user" ? a.userId : req.body.scope ? null : undefined;
+    const [m] = await db.update(memories).set({ ...req.body, scopeId }).where(and(eq(memories.id, req.params.id), visibleMemory(a.workspaceId, a.userId))).returning();
     return serializeMemory(assertFound(m, "Memory"));
   });
 
   app.delete("/memories/:id", { preHandler: app.authorize("memory:write"), schema: { tags: ["memory"], params: idParam } }, async (req, reply) => {
     const a = auth(req);
-    const [m] = await db.delete(memories).where(and(eq(memories.id, req.params.id), eq(memories.workspaceId, a.workspaceId))).returning();
+    const [m] = await db.delete(memories).where(and(eq(memories.id, req.params.id), visibleMemory(a.workspaceId, a.userId))).returning();
     assertFound(m, "Memory");
-    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "memory.deleted", target: m.content.slice(0, 80), ip: req.ip });
+    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "memory.deleted", target: m.scope === "user" ? m.id : m.content.slice(0, 80), ip: req.ip });
     return reply.status(204).send();
   });
 

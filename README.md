@@ -1,7 +1,7 @@
-# Anvita AI Workers — Backend
+# Medha by Anvita — Backend
 
-The API and agent runtime behind the [Anvita web app](https://github.com/glalit52/anvita-ai-workers).
-It turns the frontend's mock store into a real multi-tenant service: auth, SSO (Google, Microsoft,
+This repository contains the API and job runner for Medha by Anvita. Start with the [Medha product and use-case guide](docs/PRODUCT.md) for the audience, capabilities, examples and rollout requirements.
+It provides workspace authentication, SSO (Google, Microsoft,
 SAML) and SCIM provisioning, chat with a Claude-powered agent that pulls data, runs code and takes
 governed actions, AI Workers that execute their Studio workflow graph step by step (versions,
 schedules, webhooks, evals), live connectors for every catalog app plus MCP servers and imported
@@ -11,23 +11,9 @@ credits, realtime streaming and Postgres row-level security.
 - **Stack:** Node 22, TypeScript, Fastify 5, PostgreSQL 16 (Drizzle ORM + SQL migrations), Zod, Anthropic SDK.
 - **Design:** follows `docs/technical-architecture.md` in the frontend repo. Response shapes match the web app's `src/lib/types.ts` (mirrored in [`src/contracts/web.ts`](src/contracts/web.ts)).
 
-## Quick start
+## Setup
 
-```bash
-cp .env.example .env               # set ANTHROPIC_API_KEY to use Claude; leave empty for the offline model
-docker compose up -d postgres      # or point DATABASE_URL at any Postgres 16
-npm ci
-npm run db:migrate
-npm run db:seed                    # optional: demo workspace "Kesar Foods"
-npm run dev                        # http://localhost:4000 · API docs at /docs
-```
-
-Demo login after seeding: `priya@kesarfoods.in` / `anvita-demo-2026` (teammates such as
-`rahul@kesarfoods.in` (builder) and `aman@kesarfoods.in` (member) use the same password).
-
-Without `ANTHROPIC_API_KEY` the runtime uses a deterministic **scripted model** that speaks the same
-tool-use protocol as Claude, so every flow (plans, connect cards, approvals, artifacts, Workers)
-works offline, in CI, and in demos.
+Follow the [workspace setup and first live run](docs/SETUP.md) for credentials, migrations, startup and end-to-end verification.
 
 ## Architecture
 
@@ -109,9 +95,7 @@ JavaScript in a throwaway environment with **no network**:
 
 ### Connectors ([`src/connectors`](src/connectors))
 
-Every app action runs through one connector layer: a **live driver** when the workspace has
-credentials for the app, otherwise a clearly-labelled **demo driver** (results say "demo data"),
-so flows work before apps are set up.
+App actions require a provider account. Runs wait for a connection and resume after verification.
 
 - **Auth:** OAuth 2.0 authorization-code flow (`POST /v1/connections/:appId/authorize` →
   provider → `GET /v1/oauth/callback`, signed state, automatic token refresh) for Google
@@ -119,7 +103,7 @@ so flows work before apps are set up.
   API keys / tokens for Slack, WhatsApp Cloud API, Meta Ads, HubSpot, Shopify, Zendesk,
   Freshdesk, Intercom, Razorpay, Stripe, Delhivery, Mailchimp, Notion, GitHub, Jira, Linear and
   Okta. Credentials are verified with a live call before they're saved and stored AES-256-GCM
-  encrypted; the API shows only `mode` (live/demo), the connected account and health.
+  encrypted; the API shows only `mode`, the connected account and health.
 - **Live drivers:** Gmail (send, search), Google Calendar, Drive, Sheets (read, append), GA4,
   Outlook (send, search), Slack (post, channels), WhatsApp (send), Meta Ads insights, HubSpot
   deals (search, update), Salesforce SOQL (read-only), Shopify orders, Razorpay (payments,
@@ -316,3 +300,7 @@ Full guide: **[docs/DEPLOY.md](docs/DEPLOY.md)** — environments, variables, pr
 - More voice providers (Exotel, Plivo) behind the `VoiceProvider` interface in `src/channels/voice.ts`; Bedrock / Vertex model providers in `src/runtime/model.ts`.
 - SAML single logout; interactive MCP OAuth (servers take a bearer token today).
 - Third-party audits (SOC 2, ISO 27001) and a HIPAA BAA programme before selling regulated-data mode to US healthcare.
+
+### GitHub review queue
+
+In Integrations, connect GitHub with a fine-grained token scoped to the repositories Medha should read. Grant **Pull requests** read permission. Ask Medha to list the review queue for an owner and repository, or select `github.pulls.review_queue` in a tool step. The action returns links, draft status and requested reviewers and teams for up to 30 open pull requests per page. Use the optional `page` input for subsequent pages.

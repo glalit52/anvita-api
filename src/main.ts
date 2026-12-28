@@ -5,6 +5,8 @@ import { runMigrations } from "./db/migrate.js";
 import { registerJobHandlers, schedulerTick } from "./jobs/handlers.js";
 import { JobRunner } from "./jobs/queue.js";
 import { ensureListening } from "./services/events.js";
+import { CONNECTORS } from "./connectors/providers.js";
+import { oauthConfigured } from "./connectors/oauth.js";
 
 async function main() {
   const app = await buildApp();
@@ -18,19 +20,33 @@ async function main() {
     runner = new JobRunner(log.child({ component: "jobs" }));
     await runner.start();
     if (config.SCHEDULER_ENABLED) {
-      const tick = () => schedulerTick(log.child({ component: "scheduler" })).catch((err) => log.error({ err }, "scheduler tick failed"));
+      const tick = () =>
+        schedulerTick(log.child({ component: "scheduler" })).catch((err) =>
+          log.error({ err }, "scheduler tick failed"),
+        );
       // Align to the start of each minute.
-      setTimeout(() => {
-        void tick();
-        scheduler = setInterval(tick, 60_000);
-      }, 60_000 - (Date.now() % 60_000) + 500);
+      setTimeout(
+        () => {
+          void tick();
+          scheduler = setInterval(tick, 60_000);
+        },
+        60_000 - (Date.now() % 60_000) + 500,
+      );
     }
   }
   if (config.ROLE !== "worker") {
     await ensureListening();
     await app.listen({ host: config.HOST, port: config.PORT });
   }
-  log.info({ role: config.ROLE, env: config.NODE_ENV }, "anvita backend started");
+  // Every process that runs tools must hold the same OAuth clients: the API connects apps, the
+  // worker renews their tokens mid-run. Say which are missing so a half-configured service shows up
+  // in the deploy logs instead of as a failed Gmail search an hour after connecting.
+  const oauthEnvs = [...new Set(CONNECTORS.map((c) => c.oauth?.env).filter((e): e is string => !!e))];
+  const oauthReady = oauthEnvs.filter(oauthConfigured);
+  log.info(
+    { role: config.ROLE, env: config.NODE_ENV, oauthClients: oauthReady, model: config.ANTHROPIC_API_KEY ? "server key" : "workspace keys only" },
+    "anvita backend started",
+  );
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

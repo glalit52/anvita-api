@@ -45,9 +45,9 @@ async function pausedRun(s: Session, ref: string, channel: "slack" | "teams") {
   const thread = await ensureThread(s.workspaceId, ref, { title: "Send the report", channel, channelLabel: channel });
   const [a] = await db
     .insert(approvals)
-    .values({ id: newId("apr"), workspaceId: s.workspaceId, threadId: thread.id, title: "Send the weekly report to ravi@client.in", action: "gmail.send", appId: "gmail", requestedBy: { type: "agent", name: "Anvita" }, onBehalfOf: "Test Owner", reason: "External email needs owner approval", risk: "medium", preview: { kind: "email", to: "ravi@client.in", subject: "Weekly ROAS" }, payload: {}, approverRole: "owner", expiresAt: new Date(Date.now() + 3600_000) })
+    .values({ id: newId("apr"), workspaceId: s.workspaceId, threadId: thread.id, title: "Send the weekly report to ravi@client.in", action: "gmail.send", appId: "gmail", requestedBy: { type: "agent", name: "Medha" }, onBehalfOf: "Test Owner", reason: "External email needs owner approval", risk: "medium", preview: { kind: "email", to: "ravi@client.in", subject: "Weekly ROAS" }, payload: {}, approverRole: "owner", expiresAt: new Date(Date.now() + 3600_000) })
     .returning();
-  const [msg] = await db.insert(messages).values({ id: newId("msg"), workspaceId: s.workspaceId, threadId: thread.id, role: "assistant", author: "Anvita", blocks: [{ type: "text", text: "Drafted it — **sending needs approval**." }, { type: "approval", approvalId: a.id }] }).returning();
+  const [msg] = await db.insert(messages).values({ id: newId("msg"), workspaceId: s.workspaceId, threadId: thread.id, role: "assistant", author: "Medha", blocks: [{ type: "text", text: "Drafted it — **sending needs approval**." }, { type: "approval", approvalId: a.id }] }).returning();
   const [run] = await db.insert(runs).values({ id: newId("run"), workspaceId: s.workspaceId, kind: "agent", threadId: thread.id, assistantMessageId: msg.id, status: "waiting_approval", input: { text: "send the report" } }).returning();
   return { thread, approval: a, run };
 }
@@ -206,7 +206,7 @@ describe("approval cards in the conversation", () => {
     expect(puts).toHaveLength(1);
     expect(puts[0].id).toBe("act2");
     expect(JSON.stringify(puts[0].attachments[0].content)).toContain("Approved by Test Owner");
-    expect(puts[0].attachments[0].content.actions.map((a: any) => a.title)).toEqual(["Open in Anvita"]);
+    expect(puts[0].attachments[0].content.actions.map((a: any) => a.title)).toEqual(["Open in Medha"]);
 
     const audit = (await api.get("/v1/audit")).body.data;
     expect(audit.find((e: any) => e.action === "approval.approved")).toMatchObject({ channel: "Teams" });

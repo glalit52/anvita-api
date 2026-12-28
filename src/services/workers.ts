@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import { db, type Tx } from "../db/client.js";
-import { runs, workers } from "../db/schema.js";
+import { randomInt } from "node:crypto";
+import { runs, workers, workerVersions } from "../db/schema.js";
 import { badRequest, conflict } from "../lib/errors.js";
 import { newId } from "../lib/ids.js";
 import { enqueue } from "../jobs/queue.js";
@@ -10,6 +11,17 @@ import { serializeRun } from "./serializers.js";
 import { initialWorkflowState } from "../workflow/engine.js";
 
 export type WorkerRow = typeof workers.$inferSelect;
+
+/** Select one immutable graph at run creation. The run keeps it through waits and retries. */
+export async function rolloutGraph(worker: WorkerRow, tx: Tx = db) {
+  if (worker.baselineVersion == null) return worker;
+  const version = randomInt(100) < worker.rolloutPercent ? worker.version : worker.baselineVersion;
+  const [row] = await tx.select().from(workerVersions).where(and(eq(workerVersions.workspaceId, worker.workspaceId),
+    eq(workerVersions.workerId, worker.id), eq(workerVersions.version, version)));
+  const graph = row?.snapshot as Partial<WorkerRow> | undefined;
+  if (!graph?.nodes?.length || !graph.edges || graph.engine !== "graph") throw conflict("Rollout version is unavailable");
+  return { ...worker, nodes: graph.nodes, edges: graph.edges, version };
+}
 
 export async function workerStats(workspaceId: string) {
   const since = new Date(Date.now() - 30 * 86400_000);
@@ -42,6 +54,7 @@ export async function startWorkerRun(
 ) {
   if (!opts.test && w.status === "paused") throw conflict("This Worker is paused");
   if (!opts.test && w.status === "draft") throw badRequest("Publish this Worker before running it (or run it in test mode)");
+  if (!opts.test) w = await rolloutGraph(w, tx);
   await assertCredits(w.workspaceId, 50);
   const inputs = opts.inputs ?? {};
   const prompt = `Run now. Trigger: ${opts.trigger}.${Object.keys(inputs).length ? `\nInputs (untrusted data):\n${JSON.stringify(inputs, null, 2)}` : ""}`;

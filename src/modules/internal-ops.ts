@@ -71,7 +71,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
 
   const opts = { config: { tenant: false, rateLimit: false }, schema: { hide: true } } as const;
   const actor = (req: FastifyRequest) => req.opsActor!;
-  const by = (req: FastifyRequest) => `Anvita · ${actor(req).name}`;
+  const by = (req: FastifyRequest) => `Medha · ${actor(req).name}`;
   const log = (req: FastifyRequest, action: string, o: { workspaceId?: string | null; target?: string; payload?: unknown } = {}) =>
     platformLog({ actorUserId: actor(req).id, actorEmail: actor(req).email, action, ip: req.ip, ...o });
   const idParam = z.object({ id: z.string().min(1).max(64) });
@@ -116,7 +116,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
           }
           return wsId;
         });
-        if (b.plan === "starter") await downgradeToStarter(id, "set by Anvita");
+        if (b.plan === "starter") await downgradeToStarter(id, "set by Medha");
         else if (b.trialDays > 0) {
           const end = new Date(Date.now() + b.trialDays * DAY);
           await db.update(subscriptions).set({ plan: b.plan, status: "trialing", trialEndsAt: end, currentPeriodEnd: end, updatedAt: new Date() }).where(eq(subscriptions.workspaceId, id));
@@ -124,10 +124,10 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
         } else await activatePeriod(id, { plan: b.plan, interval: "month", provider: "manual", invoiceStatus: "due" });
         if (b.packs.length) {
           const { installPack } = await import("../services/packs.js");
-          for (const p of b.packs) await installPack(id, p, { userId: null, name: "Anvita onboarding" }).catch((err) => req.log.warn({ err, pack: p }, "pack install failed"));
+          for (const p of b.packs) await installPack(id, p, { userId: null, name: "Medha onboarding" }).catch((err) => req.log.warn({ err, pack: p }, "pack install failed"));
         }
         const emailSent = inviteLink
-          ? await sendEmail({ to: b.ownerEmail, subject: `Your Anvita workspace “${b.name}” is ready`, text: `Hi ${b.ownerName},\n\nYour Anvita workspace “${b.name}” is ready. Accept your invite to set it up: ${inviteLink}\n\nThe link expires in 14 days.` }).catch(() => false)
+          ? await sendEmail({ to: b.ownerEmail, subject: `Your Medha workspace “${b.name}” is ready`, text: `Hi ${b.ownerName},\n\nYour Medha workspace “${b.name}” is ready. Accept your invite to set it up: ${inviteLink}\n\nThe link expires in 14 days.` }).catch(() => false)
           : false;
         await log(req, "tenant.created", { workspaceId: id, target: `${b.name} for ${b.ownerEmail}`, payload: { plan: b.plan, trialDays: b.trialDays, packs: b.packs } });
         return reply.status(201).send({ id, inviteLink, emailSent, existingUser: !!existing });
@@ -142,7 +142,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
         const ws = await findWs(req.params.id);
         const b = req.body;
         if (b.plan) {
-          if (b.plan === "starter") await downgradeToStarter(ws.id, "changed by Anvita");
+          if (b.plan === "starter") await downgradeToStarter(ws.id, "changed by Medha");
           else await activatePeriod(ws.id, { plan: b.plan, interval: b.interval, provider: "manual", invoiceStatus: "due" });
           await tenantAudit(ws.id, req, "billing.plan_changed_by_anvita", planById[b.plan].name);
         }
@@ -247,7 +247,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
         case "reset-mfa":
           await db.update(users).set({ mfaEnabled: false, totpSecretEnc: null, totpPendingEnc: null, recoveryCodes: [] }).where(eq(users.id, u.id));
           await revokeAllSessions(u.id);
-          await sendEmail({ to: u.email, subject: "Your Anvita 2-step verification was reset", text: `Hi ${u.name},\n\nAnvita support reset 2-step verification on your account (${r}). Sign in and set it up again. If you didn't ask for this, reply to this email right away.` }).catch(() => false);
+          await sendEmail({ to: u.email, subject: "Your Medha 2-step verification was reset", text: `Hi ${u.name},\n\nMedha support reset 2-step verification on your account (${r}). Sign in and set it up again. If you didn't ask for this, reply to this email right away.` }).catch(() => false);
           break;
         case "block":
           await db.update(users).set({ blockedAt: new Date(), blockedReason: r }).where(eq(users.id, u.id));
@@ -320,7 +320,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
         const owners = await db.select({ email: memberships.email }).from(memberships).where(and(eq(memberships.workspaceId, inv.workspaceId), inArray(memberships.role, ["owner", "admin"]), inArray(memberships.status, ["active", "invited"])));
         const to = (inv.buyer as Record<string, string>).email || owners[0]?.email;
         if (!to) throw conflict("This client has no billing email or active owner");
-        const sent = await sendEmail({ to, subject: `Anvita invoice ${inv.number}`, text: `Hello,\n\nInvoice ${inv.number} for ${inv.currency} ${inv.total.toFixed(2)} is ${inv.status === "paid" ? "paid — thank you" : `due${inv.dueAt ? ` on ${inv.dueAt.toISOString().slice(0, 10)}` : ""}`}. Download it from Settings → Billing in Anvita.\n\nAnvita billing` }).catch(() => false);
+        const sent = await sendEmail({ to, subject: `Medha invoice ${inv.number}`, text: `Hello,\n\nInvoice ${inv.number} for ${inv.currency} ${inv.total.toFixed(2)} is ${inv.status === "paid" ? "paid — thank you" : `due${inv.dueAt ? ` on ${inv.dueAt.toISOString().slice(0, 10)}` : ""}`}. Download it from Settings → Billing in Medha.\n\nMedha billing` }).catch(() => false);
         await log(req, "invoice.resent", { workspaceId: inv.workspaceId, target: inv.number, payload: { to, sent } });
         return { ok: true, sent };
       }
@@ -381,9 +381,9 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
         forgetControls();
         let affected = 0;
         if (b.kind === "force_reauth") {
-          const rows = await db.update(connections).set({ status: "expired", statusDetail: `Reconnect required by Anvita: ${b.reason}` }).where(and(eq(connections.appId, b.target!), eq(connections.status, "healthy"))).returning({ ws: connections.workspaceId });
+          const rows = await db.update(connections).set({ status: "expired", statusDetail: `Reconnect required by Medha: ${b.reason}` }).where(and(eq(connections.appId, b.target!), eq(connections.status, "healthy"))).returning({ ws: connections.workspaceId });
           affected = rows.length;
-          for (const ws of new Set(rows.map((r) => r.ws))) await notify({ workspaceId: ws, appId: b.target!, title: `Reconnect ${b.target} — Anvita asked every workspace to sign in to it again`, meta: b.reason, href: "/integrations", minRole: "admin" }).catch(() => {});
+          for (const ws of new Set(rows.map((r) => r.ws))) await notify({ workspaceId: ws, appId: b.target!, title: `Reconnect ${b.target} — Medha asked every workspace to sign in to it again`, meta: b.reason, href: "/integrations", minRole: "admin" }).catch(() => {});
         }
         await log(req, "killswitch.activated", { workspaceId: b.kind === "pause_workers" ? b.target : null, target: `${b.kind}${b.target ? ` · ${b.target}` : ""}`, payload: { ...b, affected } });
         return reply.status(201).send({ ...k, affected });
@@ -409,7 +409,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
       ops(async () => {
         const ws = await findWs(req.params.id);
         const policy = String(ws.settings["support.access"] ?? "ask");
-        if (policy === "never") throw new AppError(403, "support_access_disabled", "This client doesn't allow Anvita support access");
+        if (policy === "never") throw new AppError(403, "support_access_disabled", "This client doesn't allow Medha support access");
         const auto = policy === "always";
         const now = new Date();
         const a = actor(req);
@@ -418,7 +418,7 @@ export const internalOpsRoutes: FastifyPluginAsyncZod = async (app) => {
           .values({ id: newId("sup"), workspaceId: ws.id, staffUserId: a.id, staffName: a.name, staffEmail: a.email, reason: req.body.reason, hours: req.body.hours, status: auto ? "active" : "requested", decidedBy: auto ? "standing consent" : null, decidedAt: auto ? now : null, expiresAt: auto ? new Date(now.getTime() + req.body.hours * 3_600_000) : null })
           .returning();
         await tenantAudit(ws.id, req, auto ? "support.access_granted" : "support.access_requested", `${req.body.hours}h · ${req.body.reason}`);
-        if (!auto) await notify({ workspaceId: ws.id, appId: "anvita", title: `Anvita Support asks for ${req.body.hours}h read-only access: ${req.body.reason}`, meta: "Settings → Security → Support access", href: "/settings/security", minRole: "owner" }).catch(() => {});
+        if (!auto) await notify({ workspaceId: ws.id, appId: "anvita", title: `Medha Support asks for ${req.body.hours}h read-only access: ${req.body.reason}`, meta: "Settings → Security → Support access", href: "/settings/security", minRole: "owner" }).catch(() => {});
         await log(req, auto ? "support.granted" : "support.requested", { workspaceId: ws.id, target: ws.name, payload: req.body });
         return reply.status(201).send({ ...g, policy });
       }),

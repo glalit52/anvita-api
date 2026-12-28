@@ -1,10 +1,10 @@
-import { defineConfig } from "vitest/config";
-
-export default defineConfig({
+export default {
   test: {
     globalSetup: ["./test/global-setup.ts"],
     env: {
       NODE_ENV: "test",
+      JWT_SECRET: "test-only-signing-secret-for-isolated-tests",
+      ENCRYPTION_KEY: "00".repeat(32),
       LOG_LEVEL: process.env.TEST_LOG ?? "silent",
       MODEL_PROVIDER: "scripted",
       DATABASE_URL: process.env.TEST_DATABASE_URL ?? "postgres://anvita:anvita@localhost:5432/anvita_test",
@@ -26,4 +26,4 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 60_000,
   },
-});
+};

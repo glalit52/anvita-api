@@ -1,10 +1,18 @@
+import { connectFixture } from "./provider-fixture.js";
+import { eq } from "drizzle-orm";
+import { db } from "../src/db/client.js";
+import { workers } from "../src/db/schema.js";
+import { compileThread } from "../src/catalog/factory.js";
+import type { Thread } from "../src/contracts/web.js";
+import * as connectors from "../src/connectors/index.js";
+import * as model from "../src/runtime/model.js";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { workspaceRegistry } from "../src/runtime/tools/registry.js";
 import { evaluate, render, test as testExpr } from "../src/workflow/expr.js";
 import { WORKFLOW_TEMPLATES } from "../src/workflow/templates.js";
 import { validateWorkflow } from "../src/workflow/validate.js";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
@@ -43,10 +51,98 @@ describe("expressions", () => {
 });
 
 describe("workflow engine", () => {
+  it("falls back to the stable graph when a candidate fails", async () => {
+    const api = client(ctx.app, await signup(ctx.app));
+    const start = n("start", "trigger", "Start");
+    const end = n("end", "end", "Done", { outcome: "stable" });
+    const graph = await worker(api, [start, end], [e("start", "end")]);
+    const path = `/v1/workers/${graph.id}`;
+    await api.patch(path, {
+      nodes: [start, n("bad", "code", "Broken candidate", { language: "python", code: "raise ValueError('candidate failed')" }), end],
+      edges: [e("start", "bad"), e("bad", "end")],
+    });
+    expect((await api.post(path + "/publish", { rolloutPercent: 25 })).status).toBe(200);
+    // Force the next draw to the candidate, independently of the random traffic sampler.
+    await db.update(workers).set({ rolloutPercent: 100 }).where(eq(workers.id, graph.id));
+    const failed = await run(api, graph.id);
+    expect(failed).toMatchObject({ workerVersion: 2, status: "failed" });
+    expect(failed.error).toContain("candidate failed");
+    expect((await api.get(path)).body).toMatchObject({ rolloutPercent: 0, baselineVersion: 1 });
+    expect(await run(api, graph.id)).toMatchObject({ workerVersion: 1, status: "succeeded", output: "stable" });
+  });
+
+  it("recovers a failed read once without replaying a completed step", async () => {
+    const session = await signup(ctx.app);
+    const api = client(ctx.app, session);
+    await connectFixture(session, "slack");
+    const graph = await worker(api, [
+      n("start", "trigger", "Start"),
+      n("first", "tool", "First", { action: "slack.channels.list" }, "slack"),
+      n("second", "tool", "Second", { action: "slack.channels.list", retries: 0 }, "slack"),
+      n("end", "end", "Done"),
+    ], [e("start", "first"), e("first", "second"), e("second", "end")], { apps: ["slack"] });
+    const provider = vi.spyOn(connectors, "runLive").mockResolvedValueOnce({ channels: [] })
+      .mockRejectedValueOnce(new Error("Temporary outage")).mockResolvedValue({ channels: [] });
+    try {
+      const failed = await run(api, graph.id);
+      expect(failed.retrySteps).toEqual(["second"]);
+      const path = `/v1/runs/${failed.id}`;
+      expect((await api.post(path + "/retry")).status).toBe(200);
+      expect((await api.post(path + "/retry")).status).toBe(409);
+      await ctx.runner.drain();
+      expect((await api.get(path)).body.status).toBe("succeeded");
+      expect(provider).toHaveBeenCalledTimes(3);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it.each([false, true])("retains one summary of both compiled reads (approval %s)", async (approval) => {
+    const session = await signup(ctx.app);
+    const api = client(ctx.app, session);
+    for (const app of ["slack", "github"]) await connectFixture(session, app);
+    const thread: Thread = {
+      id: "thread", title: "Weekly summary", channel: "web", updatedAt: "",
+      messages: [
+        { id: "request", time: "", author: "Owner", role: "user", blocks: [{ type: "text", text: "Summarize both reads." }] },
+        { id: "answer", time: "", author: "Medha", role: "assistant", blocks: [
+          { type: "steps", steps: ["slack", "github"].map(appId => ({ id: appId, kind: "tool", label: appId, appId, status: "done" })) },
+          ...(approval ? [{ type: "approval" as const, approvalId: "original" }] : []),
+        ] },
+      ],
+    };
+    const graph = compileThread(thread, "Summary", "Owner", "Weekly");
+    const w = await worker(api, graph.nodes, graph.edges, { apps: graph.apps });
+    const summary = approval ? "Reviewed summary" : "Direct summary";
+    const live = vi.spyOn(connectors, "runLive").mockImplementation(async app => ({ source: app }));
+    const ask = vi.spyOn(model, "callModel").mockResolvedValue({
+      model: "scripted", stopReason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 },
+      content: [{ type: "text", text: summary, citations: null }],
+    });
+    try {
+      let result = await run(api, w.id, { query: "is:open" });
+      if (approval) {
+        expect(result.status).toBe("waiting_approval");
+        const [pending] = (await api.get("/v1/approvals?status=pending")).body.data;
+        await api.post(`/v1/approvals/${pending.id}/decision`, { decision: "approved" });
+        await ctx.runner.drain();
+        result = (await api.get(`/v1/runs/${result.id}`)).body;
+      }
+      expect(result).toMatchObject({ status: "succeeded", output: summary });
+      expect(ask).toHaveBeenCalledTimes(1);
+      const message = ask.mock.calls[0][0].messages[0].content;
+      for (const app of graph.apps) expect(message).toContain(JSON.stringify({ source: app }));
+      expect(live.mock.calls.map(([app]) => app).sort()).toEqual(["github", "slack"]);
+    } finally {
+      ask.mockRestore();
+      live.mockRestore();
+    }
+  });
+
   it("routes branches, joins paths, maps data and records a trace", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "shopify" });
+    await connectFixture(s, "shopify");
     const w = await worker(
       api,
       [
@@ -69,6 +165,27 @@ describe("workflow engine", () => {
     expect(done.trace.edges.find((x: any) => x.id === "b1-a1").taken).toBe(true);
     expect(done.trace.edges.find((x: any) => x.id === "b1-a2").taken).toBe(false);
     expect((await api.get(`/v1/runs/${done.id}/trace`)).body.nodes).toHaveLength(6);
+  });
+
+  it("requires a different second reviewer and preserves the decision note", async () => {
+    const api = client(ctx.app, await signup(ctx.app));
+    const invitation = await api.post("/v1/members", { name: "Reviewer", email: "reviewer@two-person.invalid", role: "admin" });
+    const joined = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", payload: { token: invitation.body.inviteLink.split("/invite/")[1], password: "second-review-password" } });
+    expect(joined.json()).toMatchObject({ verificationRequired: true });
+    const reviewer = client(ctx.app, { token: (await verifyEmail(ctx.app, "reviewer@two-person.invalid")).accessToken });
+    const graph = await worker(api, [n("start", "trigger", "Start"), n("review", "approval", "Review", { approvers: "Role: Admin", secondApprover: "Role: Admin" }), n("done", "end", "Done")], [e("start", "review"), e("review", "done", "approved")]);
+    const result = await run(api, graph.id);
+    const pending = async () => (await api.get("/v1/approvals?status=pending")).body.data[0];
+    const first = await pending();
+    const decision = await reviewer.post(`/v1/approvals/${first.id}/decision`, { decision: "approved", note: "Totals checked" });
+    expect(decision.body.decisionNote).toBe("Totals checked");
+    await ctx.runner.drain();
+    const second = await pending();
+    expect(second.id).not.toBe(first.id);
+    expect((await reviewer.post(`/v1/approvals/${second.id}/decision`, { decision: "approved" })).status).toBe(403);
+    expect((await api.post(`/v1/approvals/${second.id}/decision`, { decision: "approved" })).status).toBe(200);
+    await ctx.runner.drain();
+    expect((await api.get(`/v1/runs/${result.id}`)).body.status).toBe("succeeded");
   });
 
   it("pauses on approval steps and follows approved / rejected paths", async () => {
@@ -95,8 +212,8 @@ describe("workflow engine", () => {
   it("runs code in the sandbox with tools, files and policy limits", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "hubspot" });
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(s, "hubspot");
+    await connectFixture(s, "gmail");
     const code = `deals = tools.hubspot.deals.search(range="last_30d")
 files.csv("deals.csv", deals["deals"])
 try:
@@ -127,7 +244,7 @@ return {"total": deals["total"], "n": len(deals["deals"]), "blocked": blocked, "
   it("loops over items and calls other Workers", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "slack" });
+    await connectFixture(s, "slack");
     const child = await worker(api, [n("t1", "trigger", "Called"), n("end", "end", "Done", { outcome: "{{ upper(trigger.name) }}" })], [e("t1", "end")]);
     const parent = await worker(
       api,
@@ -153,7 +270,7 @@ return {"total": deals["total"], "n": len(deals["deals"]), "blocked": blocked, "
     const waiting = await run(api, w.id);
     expect(waiting.status).toBe("waiting_auth");
     expect(waiting.trace.nodes.find((x: any) => x.id === "z1")).toMatchObject({ status: "waiting", waitingFor: "auth" });
-    await api.post("/v1/connections", { appId: "zendesk" });
+    await connectFixture(s, "zendesk");
     await ctx.runner.drain();
     const done = (await api.get(`/v1/runs/${waiting.id}`)).body;
     expect(done.status).toBe("succeeded");
@@ -190,7 +307,7 @@ return {"total": deals["total"], "n": len(deals["deals"]), "blocked": blocked, "
   it("runs the stock alert template end to end with real code", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    for (const appId of ["shopify", "slack"]) await api.post("/v1/connections", { appId });
+    for (const appId of ["shopify", "slack"]) await connectFixture(s, appId);
     const w = await api.post("/v1/workers", { from: "template", templateId: "tpl-stock" });
     await api.post(`/v1/workers/${w.body.id}/publish`, {});
     const done = await run(api, w.body.id, { threshold: 100 });
@@ -235,7 +352,13 @@ paths:
       summary: Create a purchase order
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/Stock" } } } }
 `;
-    const imp = await api.post("/v1/custom-apis", { spec, secret: "erp-secret" });
+    const preview = await api.post("/v1/custom-apis/preview", { spec });
+    expect(preview.status).toBe(200);
+    const { digest } = preview.body;
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    const changed = await api.post("/v1/custom-apis", { spec: spec.replace("getStock", "getInventory"), digest });
+    expect(changed.status).toBe(400);
+    const imp = await api.post("/v1/custom-apis", { spec, digest, secret: "erp-secret" });
     expect(imp.status).toBe(201);
     expect(imp.body).toMatchObject({ name: "Kesar ERP", slug: "kesar_erp", authType: "header", authName: "X-ERP-Key", hasSecret: true });
     expect(imp.body.operations.map((o: any) => [o.action, o.sideEffect])).toEqual([["api.kesar_erp.getstock", "none"], ["api.kesar_erp.createorder", "write"]]);

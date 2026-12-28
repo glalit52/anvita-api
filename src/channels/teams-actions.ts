@@ -21,7 +21,7 @@ export async function handleTeamsApprovalAction(e: Endpoint, a: TeamsActivity, a
   const email = await teamsMemberEmail(ref, a.from.id).catch(() => null);
   const who = email ? await deciderFor(e.workspaceId, { email }) : null;
   if (!who) {
-    await reply("I couldn't match your Teams account to an Anvita member (the email addresses must match).");
+    await reply("I couldn't match your Teams account to a Medha member (the email addresses must match).");
     return { ignored: "unknown_member" };
   }
   try {

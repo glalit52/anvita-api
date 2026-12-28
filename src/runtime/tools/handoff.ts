@@ -8,7 +8,7 @@ import { notify } from "../../services/notifications.js";
 import { serializeInbox } from "../../services/serializers.js";
 import type { ToolDef } from "./types.js";
 
-/** Customer-facing runs only: hand the conversation to a person in the Anvita inbox. */
+/** Customer-facing runs only: hand the conversation to a person in the Medha inbox. */
 export const HANDOFF_TOOL: ToolDef = {
   name: "handoff_to_human",
   action: "inbox.handoff",

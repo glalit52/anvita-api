@@ -30,7 +30,7 @@ export const supportAccessRoutes: FastifyPluginAsyncZod = async (app) => {
     const [g] = await db.select().from(supportGrants).where(and(eq(supportGrants.id, req.params.id), eq(supportGrants.workspaceId, a.workspaceId)));
     assertFound(g, "Support request");
     const now = new Date();
-    if (g.endedAt && req.params.action !== "deny") throw badRequest("Anvita already ended this session");
+    if (g.endedAt && req.params.action !== "deny") throw badRequest("Medha already ended this session");
     const next =
       req.params.action === "approve"
         ? (g.status !== "requested" ? (() => { throw badRequest(`Already ${g.status}`); })() : { status: "active" as const, decidedBy: a.userName, decidedAt: now, expiresAt: new Date(now.getTime() + g.hours * 3_600_000) })
@@ -67,7 +67,7 @@ export const platformNoticeRoutes: FastifyPluginAsyncZod = async (app) => {
     });
     return {
       data: [
-        ...banners.map((k) => ({ id: k.id, title: k.message ?? "Anvita is under maintenance", body: "", level: "critical" as const, dismissible: false, endsAt: k.expiresAt.toISOString() })),
+        ...banners.map((k) => ({ id: k.id, title: k.message ?? "Medha is under maintenance", body: "", level: "critical" as const, dismissible: false, endsAt: k.expiresAt.toISOString() })),
         ...shown.slice(0, 5).map((x) => ({ id: x.id, title: x.title, body: x.body, level: x.level, dismissible: x.dismissible, endsAt: x.endsAt?.toISOString() ?? null })),
       ],
     };

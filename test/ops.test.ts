@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { eq } from "drizzle-orm";
 import type { InjectOptions } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -61,7 +62,7 @@ describe("internal ops API", () => {
     expect((await api.get("/v1/threads")).status).toBe(200);
     const trail = (await api.get("/v1/audit")).body.data;
     expect(trail.map((e: any) => e.action)).toEqual(expect.arrayContaining(["workspace.suspended", "workspace.reactivated", "billing.credits_adjusted", "billing.trial_extended"]));
-    expect(trail.find((e: any) => e.action === "workspace.suspended").actor).toBe("Anvita · Aarav");
+    expect(trail.find((e: any) => e.action === "workspace.suspended").actor).toBe("Medha · Aarav");
   });
 
   it("support access: honours the client's policy, issues a read-only token, and staff can end it", async () => {
@@ -79,7 +80,7 @@ describe("internal ops API", () => {
     const support = client(ctx.app, { token: t.accessToken });
     expect((await support.get("/v1/threads")).body.data.some((x: any) => x.title === "Payroll question")).toBe(true);
     const me = (await support.get("/v1/me")).body;
-    expect(me).toMatchObject({ role: "viewer", currentWorkspaceId: s.workspaceId, support: { readOnly: true }, user: { name: "Anvita Support · Aarav" } });
+    expect(me).toMatchObject({ role: "viewer", currentWorkspaceId: s.workspaceId, support: { readOnly: true }, user: { name: "Medha Support · Aarav" } });
     const write = await support.post("/v1/threads", { title: "Should fail" });
     expect(write.body.error.code).toBe("support_read_only");
     expect((await ops("POST", `/support-grants/${g.body.id}/end`)).status).toBe(200);
@@ -146,7 +147,7 @@ describe("internal ops API", () => {
     const api = client(ctx.app, s);
     const w = await api.post("/v1/workers", { from: "template", templateId: "tpl-report" });
     await api.post(`/v1/workers/${w.body.id}/publish`, {});
-    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await api.post("/v1/connections", { appId });
+    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await connectFixture(s, appId);
 
     const k = (await ops("POST", "/kill-switches", { kind: "pause_workers", target: s.workspaceId, reason: "Runaway loop", durationHours: 1 })).body;
     const run = await api.post(`/v1/workers/${w.body.id}/runs`, {});
@@ -161,7 +162,7 @@ describe("internal ops API", () => {
     const run2 = await api.post(`/v1/workers/${w.body.id}/runs`, {});
     await ctx.runner.drain();
     const r2 = (await api.get(`/v1/runs/${run2.body.id}`)).body;
-    expect(JSON.stringify(r2)).toMatch(/turned off by Anvita/);
+    expect(JSON.stringify(r2)).toMatch(/turned off by Medha/);
     await ops("POST", `/kill-switches/${off.id}/lift`, { reason: "Recovered" });
 
     expect((await ops("POST", "/kill-switches", { kind: "force_reauth", target: "slack", reason: "Token leak at vendor", durationHours: 1 })).body.affected).toBeGreaterThanOrEqual(1);

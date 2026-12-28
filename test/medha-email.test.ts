@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { recipientsOf, slugFromAddress } from "../src/channels/medha-email.js";
@@ -79,7 +80,7 @@ describe("Medha email approvals", () => {
   it("holds sends to outside people for approval even where policy allows them, unless turned off", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(s, "gmail");
     // Without the workspace's default "external email needs approval" policy, sends would go straight out.
     for (const p of (await api.get("/v1/policies")).body.data ?? (await api.get("/v1/policies")).body) if (p.effect === "approve") await api.del(`/v1/policies/${p.id}`);
     await api.post("/v1/policies", { name: "Email is fine", appliesTo: "gmail.send", condition: "always", effect: "allow", priority: 1 });
@@ -107,7 +108,7 @@ describe("integration kill switch", () => {
     const api = client(ctx.app, s);
     const w = await api.post("/v1/workers", { from: "template", templateId: "tpl-report" });
     await api.post(`/v1/workers/${w.body.id}/publish`, {});
-    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await api.post("/v1/connections", { appId });
+    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await connectFixture(s, appId);
 
     expect((await api.post("/v1/connections/pause-all", { reason: "x" })).status).toBe(400);
     const on = await api.post("/v1/connections/pause-all", { reason: "Leaked HubSpot token" });

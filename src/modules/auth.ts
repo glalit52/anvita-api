@@ -17,7 +17,11 @@ import { issueTokens, listSessions, revokeAllSessions, revokeSession, type Amr }
 import { audit } from "../services/audit.js";
 import { serializeUser } from "../services/serializers.js";
 import { createWorkspace } from "../services/workspace.js";
+import { ACCOUNT_DELETION_REASON, planAccountDeletion, removePersonalData, scheduleWorkspaceDeletion } from "../services/lifecycle.js";
+import { sendEmail } from "../services/email.js";
 import { ssoFinish, ssoProviders, ssoStartUrl } from "../services/sso.js";
+import { completeVerification, initialVerifiedAt, isVerified, notVerifiedError, sendVerificationEmail, userForVerificationToken, verificationPending, verificationRequired } from "../services/email-verification.js";
+import { RESET_TTL_MINUTES, completePasswordReset, emailDeliveryEnabled, maskEmail, notifyPasswordChanged, requestPasswordReset, userForResetToken } from "../services/password-reset.js";
 
 const email = z.string().trim().toLowerCase().email().max(254);
 const password = z.string().min(10, "Use at least 10 characters").max(200);
@@ -73,13 +77,17 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post("/auth/signup", { ...loginLimit, schema: { tags, security: [], body: z.object({ name: z.string().trim().min(1).max(100), email, password, workspaceName: z.string().trim().min(1).max(100) }) } }, async (req, reply) => {
     if (!config.SIGNUP_ENABLED) throw forbidden("Sign-ups are disabled; ask an admin for an invite");
     const { name, email: em, password: pw, workspaceName } = req.body;
-    const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, em));
+    const [existing] = await db.select({ id: users.id, emailVerifiedAt: users.emailVerifiedAt }).from(users).where(eq(users.email, em));
+    if (existing && !isVerified(existing)) throw new AppError(409, "email_not_verified", "An account with this email is waiting to be confirmed. Check your inbox for the link, or reset your password to take it over.");
     if (existing) throw conflict("An account with this email already exists");
     const userId = newId("usr");
     const passwordHash = await hashPassword(pw);
-    const captured = await capturingWorkspace(em);
+    const pending = verificationRequired();
+    // Domain capture puts people straight into someone else's workspace, so it waits until the address is proven.
+    const captured = pending ? null : await capturingWorkspace(em);
     const workspaceId = await db.transaction(async (tx) => {
-      await tx.insert(users).values({ id: userId, email: em, name, passwordHash, lastActiveAt: new Date() });
+      await tx.insert(users).values({ id: userId, email: em, name, passwordHash, emailVerifiedAt: initialVerifiedAt(), lastActiveAt: new Date() });
+      if (pending && (await capturingWorkspace(em))) return null; // joins on verification
       if (captured) {
         await tx.insert(memberships).values({ id: newId("mem"), workspaceId: captured, userId, email: em, name, role: "member", status: "active", lastActiveAt: new Date() });
         return captured;
@@ -87,6 +95,11 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       return createWorkspace(tx, { name: workspaceName, owner: { userId, name, email: em } });
     });
     if (captured) await audit({ workspaceId: captured, actor: name, actorId: userId, action: "member.joined", target: `${em} (domain capture)`, ip: req.ip });
+    if (pending) {
+      const [u] = await db.select().from(users).where(eq(users.id, userId));
+      const { sent } = await sendVerificationEmail(u, req.log, "signup");
+      return reply.status(201).send(verificationPending(u, sent));
+    }
     return reply.status(201).send({ ...(await issueTokens(userId, req.headers["user-agent"], { ip: req.ip })), ...(await meFor(userId)), workspaceId, joinedExisting: !!captured });
   });
 
@@ -97,6 +110,8 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     // Organisations that enforce SAML don't allow password sign-in for their domains.
     const sso = await ssoForEmail(req.body.email);
     if (sso?.enforced) throw new AppError(403, "sso_required", "Your organisation requires single sign-on", { loginUrl: samlLoginUrl(sso.workspaceId) });
+    // Only after the password checks out, so this doesn't reveal which addresses have accounts.
+    if (!isVerified(u)) throw notVerifiedError(u, (await sendVerificationEmail(u, req.log, "signin")).sent);
     if (u.mfaEnabled) return { mfaRequired: true, mfaToken: await mfaChallenge(u.id) };
     await db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, u.id));
     return { ...(await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip })), ...(await meFor(u.id)) };
@@ -161,11 +176,71 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       userId = existing.id;
     } else {
       userId = newId("usr");
-      await db.insert(users).values({ id: userId, email: m.email.toLowerCase(), name: req.body.name ?? m.name, passwordHash: await hashPassword(req.body.password) });
+      await db.insert(users).values({ id: userId, email: m.email.toLowerCase(), name: req.body.name ?? m.name, passwordHash: await hashPassword(req.body.password), emailVerifiedAt: initialVerifiedAt() });
     }
+    const [u] = await db.select().from(users).where(eq(users.id, userId));
+    // Invite links can be copied and shared, so they don't prove who owns the address. The
+    // membership is activated when the email is confirmed (see completeVerification).
+    if (!isVerified(u)) return verificationPending(u, (await sendVerificationEmail(u, req.log, "invite")).sent);
     await db.update(memberships).set({ userId, status: "active", inviteTokenHash: null, name: req.body.name ?? m.name, lastActiveAt: new Date() }).where(eq(memberships.id, m.id));
     await audit({ workspaceId: m.workspaceId, actor: req.body.name ?? m.name, actorId: userId, action: "member.joined", target: m.email, ip: req.ip });
     return { ...(await issueTokens(userId, req.headers["user-agent"])), ...(await meFor(userId)), workspaceId: m.workspaceId };
+  });
+
+  // ─── Forgot / reset password ───
+
+  /**
+   * Start a reset. The answer is the same whether or not the email has an account (no account
+   * discovery); `delivery` only says whether this server can send email at all.
+   */
+  app.post("/auth/password/forgot", { ...loginLimit, schema: { tags, security: [], body: z.object({ email }) } }, async (req, reply) => {
+    await requestPasswordReset(req.body.email, req.log);
+    return reply.status(202).send({ ok: true, delivery: emailDeliveryEnabled() ? "email" : "unavailable", expiresInMinutes: RESET_TTL_MINUTES });
+  });
+
+  /** Check a reset link before showing the form. */
+  app.post("/auth/password/reset/check", { ...loginLimit, schema: { tags, security: [], body: z.object({ token: z.string().min(20).max(2000) }) } }, async (req) => {
+    const u = await userForResetToken(req.body.token);
+    if (!u) throw badRequest("This reset link is invalid, expired or already used. Request a new one.");
+    return { email: maskEmail(u.email), mfaEnabled: u.mfaEnabled };
+  });
+
+  /** Set a new password from a reset link. Signs the account out everywhere; the person then signs in normally (with 2-step verification if on). */
+  app.post("/auth/password/reset", { ...loginLimit, schema: { tags, security: [], body: z.object({ token: z.string().min(20).max(2000), password }) } }, async (req, reply) => {
+    const u = await userForResetToken(req.body.token);
+    if (!u) throw badRequest("This reset link is invalid, expired or already used. Request a new one.");
+    const sso = await ssoForEmail(u.email);
+    if (sso?.enforced) throw new AppError(403, "sso_required", "Your organisation requires single sign-on", { loginUrl: samlLoginUrl(sso.workspaceId) });
+    await completePasswordReset(u, req.body.password, req.log);
+    // The link arrived by email, so the address is proven: a pending account becomes usable.
+    if (!u.emailVerifiedAt) await completeVerification(u, { ip: req.ip, capture: capturingWorkspace });
+    const ms = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
+    for (const m of ms) await audit({ workspaceId: m.workspaceId, actor: u.name, actorId: u.id, action: "user.password_reset", target: u.email, ip: req.ip });
+    return reply.status(204).send();
+  });
+
+  // ─── Email verification ───
+
+  /**
+   * Confirm an address from the emailed link. Activates the account (accepting invites, domain
+   * capture or creating a workspace) and signs the person in, since the link proves they own the
+   * inbox, the same proof a password reset relies on.
+   */
+  app.post("/auth/email/verify", { ...loginLimit, schema: { tags, security: [], body: z.object({ token: z.string().min(20).max(2000) }) } }, async (req) => {
+    const u = await userForVerificationToken(req.body.token);
+    if (!u) throw new AppError(400, "verification_invalid", "This link is invalid, expired or already used. Sign in to get a new one.");
+    const { workspaceId, created } = await completeVerification(u, { ip: req.ip, capture: capturingWorkspace });
+    await audit({ workspaceId, actor: u.name, actorId: u.id, action: "user.email_verified", target: u.email, ip: req.ip });
+    const sso = await ssoForEmail(u.email);
+    if (sso?.enforced) return { verified: true, signedIn: false, loginUrl: samlLoginUrl(sso.workspaceId) };
+    return { verified: true, signedIn: true, ...(await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, amr: u.passwordHash ? "pwd" : "sso" })), ...(await meFor(u.id)), workspaceId, redirect: created ? "/onboarding" : "/home" };
+  });
+
+  /** Send the link again. Same answer whether or not the address has an account (no account discovery). */
+  app.post("/auth/email/resend", { ...loginLimit, schema: { tags, security: [], body: z.object({ email }) } }, async (req, reply) => {
+    const [u] = await db.select().from(users).where(eq(users.email, req.body.email));
+    if (u && !isVerified(u)) await sendVerificationEmail(u, req.log, "resend");
+    return reply.status(202).send({ ok: true, delivery: emailDeliveryEnabled() ? "email" : "unavailable" });
   });
 
   // ─── Single sign-on (Google, Microsoft) ───
@@ -197,10 +272,17 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     if (!u) {
       if (!config.SIGNUP_ENABLED) {
         const [invited] = await db.select().from(memberships).where(and(eq(memberships.email, id.email), eq(memberships.status, "invited")));
-        if (!invited) return fail("No Anvita account for this email — ask an admin for an invite");
+        if (!invited) return fail("No Medha account for this email — ask an admin for an invite");
       }
       const userId = newId("usr");
-      [u] = await db.insert(users).values({ id: userId, email: id.email, name: id.name, lastActiveAt: new Date() }).returning();
+      [u] = await db.insert(users).values({ id: userId, email: id.email, name: id.name, emailVerifiedAt: initialVerifiedAt(), lastActiveAt: new Date() }).returning();
+    }
+    if (u.blockedAt) return fail("This account has been blocked. Contact support@anvita.ai.");
+    // Google and Microsoft sign-ins confirm the address with Medha's own email link too; the
+    // account (and any invites or workspace) is activated when it's clicked.
+    if (!isVerified(u)) {
+      const p = verificationPending(u, (await sendVerificationEmail(u, req.log, "signup")).sent);
+      return reply.redirect(`${config.WEB_URL}/verify-email?${new URLSearchParams({ email: p.email, sent: p.emailSent ? "1" : "0", delivery: p.delivery })}`);
     }
     // Pending invites for this (verified) email are accepted automatically.
     await db.update(memberships).set({ userId: u.id, status: "active", sso: true, inviteTokenHash: null, lastActiveAt: new Date() }).where(and(eq(memberships.email, id.email), eq(memberships.status, "invited")));
@@ -222,7 +304,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       // Read-only support session: the staff member isn't a user here, so describe the session instead.
       const [ws] = await db.select({ id: workspaces.id, name: workspaces.name, slug: workspaces.slug, plan: workspaces.plan, region: workspaces.region }).from(workspaces).where(eq(workspaces.id, a.workspaceId));
       return {
-        user: { id: a.userId, name: a.userName, email: a.email, title: "Anvita Support", language: "en", timezone: "Asia/Kolkata", support: true },
+        user: { id: a.userId, name: a.userName, email: a.email, title: "Medha Support", language: "en", timezone: "Asia/Kolkata", support: true },
         workspaces: ws ? [{ ...ws, role: "viewer" }] : [],
         currentWorkspaceId: a.workspaceId,
         role: "viewer",
@@ -317,7 +399,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   // ─── Browser push ───
-  app.get("/push/key", { schema: { tags } }, async () => ({ enabled: pushEnabled(), publicKey: config.VAPID_PUBLIC_KEY ?? null }));
+  app.get("/push/key", { schema: { tags } }, async () => ({ enabled: pushEnabled(), publicKey: pushEnabled() ? config.VAPID_PUBLIC_KEY : null }));
   app.post("/me/push-subscriptions", { preHandler: app.authenticateUser, schema: { tags, body: z.object({ endpoint: z.string().url().max(2000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) }) } }, async (req, reply) => {
     if (!pushEnabled()) throw badRequest("Browser push isn't configured on this server (VAPID keys)");
     await subscribePush(auth(req).userId!, req.body, req.headers["user-agent"]);
@@ -328,13 +410,60 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     return reply.status(204).send();
   });
 
-  app.post("/me/password", { preHandler: app.authenticateUser, schema: { tags, body: z.object({ currentPassword: z.string(), newPassword: password }) } }, async (req, reply) => {
+  /**
+   * Change the password while signed in. Every other session is signed out; this one stays
+   * signed in with fresh tokens (same session id, sign-in time and method).
+   */
+  app.post("/me/password", { preHandler: app.authenticateUser, ...loginLimit, schema: { tags, body: z.object({ currentPassword: z.string().min(1).max(200), newPassword: password }) } }, async (req) => {
     const a = auth(req);
+    if (a.support) throw forbidden("Support sessions can't change a customer's password");
     const [u] = await db.select().from(users).where(eq(users.id, a.userId!));
-    if (!(await verifyPassword(req.body.currentPassword, u.passwordHash))) throw unauthorized("Current password is incorrect");
+    if (!u.passwordHash) throw badRequest("You sign in with single sign-on and don't have a Medha password yet. Use “Email me a link” to set one.");
+    // Wrong current password: 400 (not 401), so the app doesn't treat it as an expired session.
+    if (!(await verifyPassword(req.body.currentPassword, u.passwordHash))) throw new AppError(400, "invalid_password", "Current password is incorrect");
+    if (await verifyPassword(req.body.newPassword, u.passwordHash)) throw badRequest("Choose a password different from your current one");
     await db.update(users).set({ passwordHash: await hashPassword(req.body.newPassword) }).where(eq(users.id, u.id));
+    const others = await revokeAllSessions(u.id);
+    const tokens = await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, sessionId: a.sessionId, authTime: a.authTime, amr: (a.amr as Amr | undefined) ?? "pwd" });
+    notifyPasswordChanged(u, "your other devices were signed out", req.log);
+    const ms = await db.select({ workspaceId: memberships.workspaceId }).from(memberships).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
+    for (const m of ms) await audit({ workspaceId: m.workspaceId, actor: u.name, actorId: u.id, action: "user.password_changed", target: u.email, ip: req.ip });
+    return { ...tokens, signedOutSessions: Math.max(0, others - 1) };
+  });
+
+  /**
+   * Delete my account. Confirmed with the current password, or the email address for people who only
+   * sign in with SSO. Refused while the person is the only owner of a workspace that has other
+   * members. Workspaces where they're the only member are scheduled for deletion; in the others their
+   * personal connections, private memories and notifications are removed. Every session ends.
+   */
+  app.post("/me/delete", { preHandler: app.authenticateUser, ...loginLimit, schema: { tags, body: z.object({ password: z.string().max(200).optional(), confirmEmail: z.string().trim().toLowerCase().max(254).optional() }) } }, async (req) => {
+    const a = auth(req);
+    if (a.support) throw forbidden("Support sessions can't delete a customer's account");
+    const [u] = await db.select().from(users).where(eq(users.id, a.userId!));
+    if (!u) throw unauthorized("User no longer exists");
+    if (u.passwordHash) {
+      // Wrong password: 400 (not 401), so the app doesn't treat it as an expired session.
+      if (!req.body.password || !(await verifyPassword(req.body.password, u.passwordHash))) throw new AppError(400, "invalid_password", "Password is incorrect");
+    } else if (req.body.confirmEmail !== u.email.toLowerCase()) {
+      throw badRequest("Type your email address exactly to confirm");
+    }
+    const plan = await planAccountDeletion(u.id);
+    for (const w of plan.remove) await scheduleWorkspaceDeletion(w.id, { actor: u.name, actorId: u.id, reason: ACCOUNT_DELETION_REASON, ip: req.ip });
+    for (const w of plan.leave) {
+      await removePersonalData(w, u.id);
+      await audit({ workspaceId: w, actor: u.name, actorId: u.id, action: "user.account_deleted", target: u.email, ip: req.ip });
+    }
     await revokeAllSessions(u.id);
-    return reply.status(204).send();
+    // Memberships, sessions, push subscriptions and feedback go with the user (ON DELETE CASCADE).
+    await db.delete(users).where(eq(users.id, u.id));
+    const gone = plan.remove.map((w) => w.name);
+    void sendEmail({
+      to: u.email,
+      subject: "Your Medha account was deleted",
+      text: `Hi ${u.name},\n\nYour Medha account (${u.email}) has been deleted and you've been signed out everywhere.${gone.length ? `\n\nYou were the only member of ${gone.join(", ")}, so ${gone.length === 1 ? "that workspace is" : "those workspaces are"} scheduled for permanent deletion. To restore ${gone.length === 1 ? "it" : "them"} within 7 days, reply to this email or write to support@anvita.ai.` : ""}\n\nIf you didn't do this, contact support@anvita.ai right away.\n`,
+    }, req.log).catch(() => {});
+    return { deleted: true, workspacesScheduledForDeletion: gone, workspacesLeft: plan.leave.length };
   });
 
   /** Create an additional workspace (the caller becomes its owner). */

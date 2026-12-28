@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
 import { appById } from "../catalog/index.js";
 import { parseCredentials } from "../connectors/index.js";
@@ -35,10 +35,12 @@ export interface Decider { userId: string | null; name: string; role: Role }
 
 export async function decideApproval(workspaceId: string, id: string, by: Decider, decision: Decision, opts: { payload?: Record<string, unknown>; note?: string; ip?: string; via?: "web" | "email" | "slack" | "teams" | "whatsapp" | "api" } = {}) {
   const row = assertFound((await db.select().from(approvals).where(and(eq(approvals.id, id), eq(approvals.workspaceId, workspaceId))))[0], "Approval");
+  if (row.excludedUserId && opts.payload) throw forbidden("The second review must preserve the reviewed input");
+  if (row.excludedUserId && (!by.userId || by.userId === row.excludedUserId)) throw forbidden("A different reviewer must make this decision");
   if (row.approverRole && !roleAtLeast(by.role, row.approverRole)) throw forbidden(`This approval needs a ${row.approverRole} or above`);
   if (row.status !== "pending") throw conflict(`Already ${row.status}${row.decidedBy ? ` by ${row.decidedBy}` : ""}`);
 
-  const patch: Partial<typeof approvals.$inferInsert> = { status: decision, decidedBy: by.name, decidedAt: new Date() };
+  const patch: Partial<typeof approvals.$inferInsert> = { status: decision, decidedByUserId: by.userId, decisionNote: opts.note?.trim() || null, decidedBy: by.name, decidedAt: new Date() };
   if (decision === "approved" && opts.payload) {
     const tool = [...toolByName.values()].find((t) => t.action === row.action);
     patch.payload = { ...row.payload, ...opts.payload };
@@ -46,8 +48,8 @@ export async function decideApproval(workspaceId: string, id: string, by: Decide
     if (re) patch.preview = re.preview;
   }
   // Conditional update guards against two approvers racing (e.g. web and Slack at once).
-  const [updated] = await db.update(approvals).set(patch).where(and(eq(approvals.id, row.id), eq(approvals.status, "pending"))).returning();
-  if (!updated) throw conflict("This approval was just decided by someone else");
+  const [updated] = await db.update(approvals).set(patch).where(and(eq(approvals.id, row.id), gt(approvals.expiresAt, new Date()), eq(approvals.status, "pending"))).returning();
+  if (!updated) throw conflict("This approval has expired or was just decided by someone else");
 
   await publish({ workspaceId, threadId: updated.threadId, runId: updated.runId, type: "approval.updated", data: serializeApproval(updated) });
   await audit({ workspaceId, actor: by.name, actorId: by.userId, action: `approval.${decision}`, target: `${row.action} · ${row.title}`, ip: opts.ip, channel: opts.via && opts.via !== "web" ? opts.via[0].toUpperCase() + opts.via.slice(1) : undefined, payload: { approvalId: row.id, edited: !!opts.payload, note: opts.note } });
@@ -152,7 +154,7 @@ export function teamsApprovalCard(a: Approval, decided?: { status: string; by: s
       ...(decided ? [{ type: "TextBlock", wrap: true, weight: "Bolder", text: outcome(decided.status, decided.by) }] : []),
     ],
     actions: decided
-      ? [{ type: "Action.OpenUrl", title: "Open in Anvita", url: reviewUrl(a) }]
+      ? [{ type: "Action.OpenUrl", title: "Open in Medha", url: reviewUrl(a) }]
       : [
           { type: "Action.Submit", title: "Approve", style: "positive", data: { anvita: "approval", approvalId: a.id, decision: "approved" } },
           { type: "Action.Submit", title: "Reject", style: "destructive", data: { anvita: "approval", approvalId: a.id, decision: "rejected" } },
@@ -208,7 +210,7 @@ async function sendWhatsAppApproval(conn: NonNullable<Awaited<ReturnType<typeof 
       interactive: {
         type: "button",
         body: { text: [`*Approval needed:* ${a.title}`, a.reason, ...previewLines(a)].join("\n").slice(0, 1000) },
-        footer: { text: `${a.requestedBy.name} · Anvita` },
+        footer: { text: `${a.requestedBy.name} · Medha` },
         action: { buttons: [{ type: "reply", reply: { id: `apr:${a.id}:approved`, title: "Approve" } }, { type: "reply", reply: { id: `apr:${a.id}:rejected`, title: "Reject" } }] },
       },
     },
@@ -240,7 +242,7 @@ export async function alertApprovers(approvalId: string) {
       .from(memberships)
       .innerJoin(users, eq(users.id, memberships.userId))
       .where(and(eq(memberships.workspaceId, a.workspaceId), eq(memberships.status, "active")))
-  ).filter((p) => roleAtLeast(p.role, a.approverRole ?? "member"));
+  ).filter((p) => p.userId !== a.excludedUserId && roleAtLeast(p.role, a.approverRole ?? "member"));
 
   const slack = await liveConnection(a.workspaceId, "slack");
   const whatsapp = await liveConnection(a.workspaceId, "whatsapp");
@@ -273,7 +275,7 @@ export async function alertApprovers(approvalId: string) {
     }
   }
   await db.update(approvals).set({ alerts }).where(eq(approvals.id, a.id));
-  if (failures.length) await audit({ workspaceId: a.workspaceId, actor: "Anvita", actorType: "system", action: "approval.alert_failed", target: a.title, payload: { failures: failures.slice(0, 10) } });
+  if (failures.length) await audit({ workspaceId: a.workspaceId, actor: "Medha", actorType: "system", action: "approval.alert_failed", target: a.title, payload: { failures: failures.slice(0, 10) } });
 }
 
 /**

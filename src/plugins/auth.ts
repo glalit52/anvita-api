@@ -11,6 +11,11 @@ import { ipAllowed, securityPolicy } from "../services/security.js";
 import { sessionActive } from "../services/sessions.js";
 import { can, type Permission } from "../services/rbac.js";
 import { readSupportToken, workspaceStatus } from "../services/platform.js";
+import { ownerRequestedDeletion } from "../services/lifecycle-status.js";
+
+const READ_METHODS = ["GET", "HEAD", "OPTIONS"];
+/** What still works in a workspace an owner scheduled for deletion, besides reading. */
+const LIFECYCLE_ROUTES = new Set(["DELETE /v1/workspace/deletion", "POST /v1/workspace/leave"]);
 
 export interface AuthContext {
   userId: string | null;
@@ -95,7 +100,7 @@ async function resolve(req: FastifyRequest, requireWorkspace: boolean): Promise<
   // Read-only support sessions (platform staff with an approved grant).
   {
     const sup = await readSupportToken(token);
-    if (sup) return { userId: sup.staffUserId, userName: `Anvita Support · ${sup.staffName}`, email: sup.staffEmail, workspaceId: sup.workspaceId, role: "viewer", support: { grantId: sup.grantId, staffUserId: sup.staffUserId } };
+    if (sup) return { userId: sup.staffUserId, userName: `Medha Support · ${sup.staffName}`, email: sup.staffEmail, workspaceId: sup.workspaceId, role: "viewer", support: { grantId: sup.grantId, staffUserId: sup.staffUserId } };
   }
 
   const claims = await verifyAccessToken(token);
@@ -134,7 +139,15 @@ async function enforcePolicy(req: FastifyRequest, ctx: AuthContext) {
     return;
   }
   const st = await workspaceStatus(ctx.workspaceId);
-  if (st.status !== "active") throw new AppError(403, "workspace_suspended", st.status === "pending_deletion" ? "This workspace is scheduled for deletion. Contact support@anvita.ai to restore it." : `This workspace is suspended${st.reason ? `: ${st.reason}` : ""}. Contact support@anvita.ai.`);
+  if (st.status !== "active") {
+    // An owner's own deletion request leaves the workspace readable (and exportable) so an owner can
+    // cancel it during the grace period; nothing can be changed or run meanwhile.
+    if (ownerRequestedDeletion(st.status, st.reason)) {
+      if (READ_METHODS.includes(req.method) || LIFECYCLE_ROUTES.has(`${req.method} ${req.routeOptions?.url ?? ""}`)) return;
+      throw new AppError(403, "workspace_pending_deletion", "This workspace is scheduled for deletion, so it's read-only. An owner can cancel the deletion in Settings.");
+    }
+    throw new AppError(403, "workspace_suspended", st.status === "pending_deletion" ? "This workspace is scheduled for deletion. Contact support@anvita.ai to restore it." : `This workspace is suspended${st.reason ? `: ${st.reason}` : ""}. Contact support@anvita.ai.`);
+  }
   const p = await securityPolicy(ctx.workspaceId);
   if (p.ipAllowlist && !ipAllowed(req.ip, p.ipAllowlist)) throw new AppError(403, "ip_not_allowed", `Access from ${req.ip} isn't allowed by this workspace's IP allowlist`);
   if (ctx.apiKeyId) return;

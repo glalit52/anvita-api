@@ -1,4 +1,4 @@
-/* Anvita website chat widget. Embed:
+/* Medha website chat widget. Embed:
    <script src="https://api.example.com/widget.js" data-anvita-widget="wgt_…" async></script> */
 (function () {
   var script = document.currentScript || document.querySelector("script[data-anvita-widget]");
@@ -43,7 +43,7 @@
     '</style>' +
     '<div class="panel" role="dialog" aria-label="Chat"><div class="head"><span class="t"></span><button class="x" aria-label="Close">×</button></div>' +
     '<div class="log" aria-live="polite"></div><div class="typing"></div>' +
-    '<form><input placeholder="Type your message…" aria-label="Message" maxlength="2000"/><button class="send" type="submit">Send</button></form><div class="pw">Powered by Anvita</div></div>' +
+    '<form><input placeholder="Type your message…" aria-label="Message" maxlength="2000"/><button class="send" type="submit">Send</button></form><div class="pw">Powered by Medha</div></div>' +
     '<button class="btn" aria-label="Open chat"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>';
   var $ = function (s) { return root.querySelector(s); };
   var panel = $(".panel"), log = $(".log"), typing = $(".typing"), input = $("input"), form = $("form");

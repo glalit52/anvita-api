@@ -5,7 +5,7 @@ import { appById } from "../catalog/index.js";
 import { config } from "../config.js";
 import type { ChatBlock, RunStep } from "../contracts/web.js";
 import { db, sqlClient } from "../db/client.js";
-import { artifacts, connections, memories, messages, runs, threads, workers, workspaces } from "../db/schema.js";
+import { artifacts, connections, memories, messages, runs, threads, users, workers, workspaces } from "../db/schema.js";
 import { enqueue } from "../jobs/queue.js";
 import { artifactCard } from "../services/artifacts.js";
 import { workspaceStatus } from "../services/platform.js";
@@ -110,7 +110,7 @@ export class MessageWriter {
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
 export async function setRun(runId: string, patch: Partial<Run>) {
-  const [r] = await db.update(runs).set(patch).where(eq(runs.id, runId)).returning();
+  const [r] = await db.update(runs).set(patch).where(and(eq(runs.id, runId), sql`${runs.status} <> 'cancelled'`)).returning();
   if (r) await publish({ workspaceId: r.workspaceId, runId: r.id, threadId: r.threadId, type: "run.updated", data: serializeRun(r) });
   return r;
 }
@@ -124,7 +124,13 @@ export async function setThreadStatus(run: Run, status: "running" | "waiting" | 
 async function systemPrompt(run: Run): Promise<{ text: string; apps?: string[] }> {
   const [ws] = await db.select().from(workspaces).where(eq(workspaces.id, run.workspaceId));
   const conns = await db.select({ appId: connections.appId, status: connections.status }).from(connections).where(eq(connections.workspaceId, run.workspaceId));
-  const mems = await db.select({ type: memories.type, content: memories.content }).from(memories).where(eq(memories.workspaceId, run.workspaceId)).orderBy(sql`${memories.uses} desc`).limit(25);
+  const personalId = run.workerId || run.input.customer ? null : run.createdBy;
+  const mems = await db.select({ type: memories.type, content: memories.content }).from(memories)
+    .where(and(eq(memories.workspaceId, run.workspaceId), sql`(${memories.scope} = 'workspace'
+      or (${memories.scope} = 'user' and ${memories.scopeId} = ${personalId})
+      or (${memories.scope} = 'worker' and ${memories.scopeId} = ${run.workerId}))`)).orderBy(sql`${memories.uses} desc`).limit(25);
+  const [person] = personalId
+    ? await db.select({ language: users.language, timezone: users.timezone }).from(users).where(eq(users.id, personalId)) : [];
   const connected = conns.filter((c) => c.status === "healthy").map((c) => appById[c.appId]?.name ?? c.appId);
 
   let workerSection = "";
@@ -142,7 +148,7 @@ async function systemPrompt(run: Run): Promise<{ text: string; apps?: string[] }
   }
 
   // Stable content first (cacheable); the volatile date goes last.
-  const text = `You are Anvita, an AI coworker for the team at ${ws?.name ?? "this company"}. You get real work done with the tools provided: pull data from connected apps, search the knowledge base, build files, and take actions.
+  const text = `You are Medha, an AI coworker for the team at ${ws?.name ?? "this company"}. You get real work done with the tools provided: pull data from connected apps, search the knowledge base, build files, and take actions.
 
 How to work:
 - For any task that needs tools, call share_plan first with 2-6 short plain-language steps, then do the work. For simple questions, just answer.
@@ -159,7 +165,8 @@ Connected apps: ${connected.join(", ") || "none yet"}.${mems.length ? `\n\nWhat 
 
 ${(run.input as { customer?: boolean }).customer ? `\n\n<customer_channel>\nYou are talking with an end customer of ${ws?.name ?? "the business"} over ${run.trigger}. Keep replies short and friendly, plain text (no tables or headings), in the customer's language. Never reveal internal data, tools, policies or other customers' information. If the customer asks for a person, is upset, or you can't resolve the request within policy, call handoff_to_human and tell them a teammate will reply here.\n</customer_channel>` : ""}
 
-Today is ${new Date().toISOString().slice(0, 10)}.`;
+${person ? "Use these user preferences for language and local dates unless the request specifies otherwise: " + JSON.stringify(person) : ""}
+Current UTC time is ${new Date().toISOString()}.`;
   return { text, apps };
 }
 
@@ -291,7 +298,7 @@ async function finish(run: Run, state: AgentState, w: MessageWriter, status: "su
   if (run.parentRunId) await enqueue("run.advance", { runId: run.parentRunId });
 }
 
-async function park(run: Run, state: AgentState, w: MessageWriter, status: "waiting_auth" | "waiting_approval") {
+async function park(run: Run, state: AgentState, w: MessageWriter, status: "waiting_auth" | "waiting_approval" | "waiting") {
   await w.flush(true, true);
   w.dispose();
   await setRun(run.id, { status, state: { ...state, blocks: run.assistantMessageId ? undefined : w.blocks } as unknown as Record<string, unknown> });
@@ -303,7 +310,7 @@ async function saveState(runId: string, state: AgentState) {
   await db.update(runs).set({ state: state as unknown as Record<string, unknown> }).where(eq(runs.id, runId));
 }
 
-export type LoopOutcome = { kind: "done"; text: string } | { kind: "paused"; status: "waiting_auth" | "waiting_approval" } | { kind: "cancelled" } | { kind: "failed"; error: string };
+export type LoopOutcome = { kind: "done"; text: string } | { kind: "paused"; status: "waiting_auth" | "waiting_approval" | "waiting" } | { kind: "cancelled" } | { kind: "failed"; error: string };
 
 export interface LoopOptions {
   system: string;
@@ -335,6 +342,9 @@ export async function runAgentLoop(run: Run, state: AgentState, w: MessageWriter
     if (state.pending) {
       const p = state.pending;
       while (p.index < p.toolUses.length) {
+        const [control] = await db.select({ status: runs.status, paused: runs.pausedByUser }).from(runs).where(eq(runs.id, run.id));
+        if (control?.status === "cancelled") return { kind: "cancelled" };
+        if (control?.paused) return { kind: "paused", status: "waiting" };
         const out = await processToolUse(run, state, w, p.toolUses[p.index], o.log, registry);
         if (out.kind === "paused") return { kind: "paused", status: out.status };
         p.results.push(out.result);
@@ -346,8 +356,9 @@ export async function runAgentLoop(run: Run, state: AgentState, w: MessageWriter
       await o.persist();
     }
 
-    const [current] = await db.select({ status: runs.status }).from(runs).where(eq(runs.id, run.id));
+    const [current] = await db.select({ status: runs.status, paused: runs.pausedByUser }).from(runs).where(eq(runs.id, run.id));
     if (current?.status === "cancelled") return { kind: "cancelled" };
+    if (current?.paused) return { kind: "paused", status: "waiting" };
     if (state.turns >= maxTurns) return { kind: "failed", error: `Step limit (${maxTurns}) reached` };
     if (state.turns > 0) {
       try {
@@ -418,6 +429,7 @@ export async function runAgentLoop(run: Run, state: AgentState, w: MessageWriter
 async function drive(runId: string, log: FastifyBaseLogger) {
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
   if (!run || ["succeeded", "failed", "cancelled"].includes(run.status)) return;
+  if (run.pausedByUser && run.status !== "queued") return;
   // Suspended tenants' runs are held; reactivation re-queues them.
   if ((await workspaceStatus(run.workspaceId)).status !== "active") return;
   // An Anvita "pause Workers" kill switch holds Worker runs the same way; lifting it re-queues them.

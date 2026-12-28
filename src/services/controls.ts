@@ -37,7 +37,7 @@ export async function workersPaused(workspaceId: string): Promise<KillSwitch | n
 /** Throws when Anvita has disabled this connector platform-wide. */
 export async function assertConnectorEnabled(appId: string) {
   const k = (await activeKillSwitches()).find((s) => s.kind === "disable_connector" && s.target === appId);
-  if (k) throw new AppError(503, "connector_disabled", k.message ?? `This app is temporarily turned off by Anvita (${k.reason}). Try again later.`);
+  if (k) throw new AppError(503, "connector_disabled", k.message ?? `This app is temporarily turned off by Medha (${k.reason}). Try again later.`);
 }
 
 /** Tools that reach a client's connected apps: connectors, MCP servers and custom APIs. */

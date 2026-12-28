@@ -192,7 +192,8 @@ export const workerRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.patch("/workers/:id", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: workerPatch } }, async (req) => {
     const a = auth(req);
-    await loadWorker(a.workspaceId, req.params.id);
+    const current = await loadWorker(a.workspaceId, req.params.id);
+    if (current.baselineVersion && req.body.engine && req.body.engine !== "graph") throw badRequest("Finish the rollout before changing engines");
     const [w] = await db.update(workers).set({ ...req.body, updatedAt: new Date() }).where(eq(workers.id, req.params.id)).returning();
     return serializeWorker(w);
   });
@@ -235,7 +236,7 @@ export const workerRoutes: FastifyPluginAsyncZod = async (app) => {
   });
 
   /** Publish: snapshot the current graph as an immutable version and go live. */
-  app.post("/workers/:id/publish", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ note: z.string().max(500).optional(), canary: z.boolean().optional() }).default({}) } }, async (req) => {
+  app.post("/workers/:id/publish", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ note: z.string().max(500).optional(), canary: z.boolean().optional(), rolloutPercent: z.number().int().min(1).max(100).optional() }).default({}) } }, async (req) => {
     const a = auth(req);
     const w = await loadWorker(a.workspaceId, req.params.id);
     if (!w.nodes.some((n) => n.kind === "trigger")) throw badRequest("Add a trigger before publishing");
@@ -244,15 +245,44 @@ export const workerRoutes: FastifyPluginAsyncZod = async (app) => {
       const errors = issues.filter((i) => i.level === "error");
       if (errors.length) throw new AppError(422, "workflow_invalid", `Fix ${errors.length} problem${errors.length > 1 ? "s" : ""} before publishing: ${errors[0].message}`, { issues });
     }
+    const percent = req.body.rolloutPercent ?? (req.body.canary ? 10 : 100);
+    const baselineVersion = percent < 100 ? w.baselineVersion ?? w.version : null;
+    if (baselineVersion !== null) {
+      const [previous] = await db.select().from(workerVersions).where(and(eq(workerVersions.workerId, w.id), eq(workerVersions.version, baselineVersion)));
+      if (w.engine !== "graph" || previous?.snapshot.engine !== "graph") throw badRequest("Publish a stable graph before starting a rollout");
+      if (w.baselineVersion && w.rolloutPercent > 0) throw badRequest("Finish the current rollout before starting another");
+    }
     const version = w.version + 1;
     const { id: _id, workspaceId: _ws, createdAt: _c, updatedAt: _u, webhookSecret: _s, ...snapshot } = w;
     const updated = await db.transaction(async (tx) => {
       await tx.insert(workerVersions).values({ id: newId("wv"), workerId: w.id, workspaceId: a.workspaceId, version, snapshot: { ...snapshot, version }, note: req.body.note ?? null, publishedBy: a.userName });
-      const [u] = await tx.update(workers).set({ version, status: req.body.canary ? "canary" : "live", updatedAt: new Date() }).where(eq(workers.id, w.id)).returning();
+      const [u] = await tx.update(workers).set({ version, baselineVersion, rolloutPercent: percent, status: percent < 100 ? "canary" : "live", updatedAt: new Date() }).where(eq(workers.id, w.id)).returning();
       return u;
     });
     await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "worker.published", target: `${w.name} v${version}`, ip: req.ip });
     await emitWebhook(a.workspaceId, "worker.published", { id: w.id, name: w.name, version });
+    return serializeWorker(updated);
+  });
+
+  app.post("/workers/:id/rollout", {
+    preHandler: app.authorize("workers:write"),
+    schema: { tags, params: idParam, body: z.object({ version: z.number().int(), percent: z.number().int().min(0).max(100) }) },
+  }, async req => {
+    const a = auth(req);
+    const w = await loadWorker(a.workspaceId, req.params.id);
+    const { version, percent } = req.body;
+    if (!w.baselineVersion || w.status === "paused") throw badRequest("No active rollout");
+    if (percent === 100) {
+      const [candidate] = await db.select().from(workerVersions).where(and(eq(workerVersions.workerId, w.id), eq(workerVersions.version, version)));
+      if (!candidate || JSON.stringify(candidate.snapshot.nodes) !== JSON.stringify(w.nodes) || JSON.stringify(candidate.snapshot.edges) !== JSON.stringify(w.edges)) {
+        throw badRequest("The draft changed during rollout. Publish the revised graph as a new version.");
+      }
+    }
+    const [updated] = await db.update(workers).set({ rolloutPercent: percent, status: percent === 100 ? "live" : "canary",
+      baselineVersion: percent === 100 ? null : w.baselineVersion, updatedAt: new Date() })
+      .where(and(eq(workers.id, w.id), eq(workers.version, version), eq(workers.status, "canary"), eq(workers.baselineVersion, w.baselineVersion))).returning();
+    if (!updated) throw badRequest("Rollout changed. Refresh the Worker.");
+    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "worker.rollout", target: w.id, payload: req.body });
     return serializeWorker(updated);
   });
 
@@ -278,7 +308,9 @@ export const workerRoutes: FastifyPluginAsyncZod = async (app) => {
     const a = auth(req);
     const w = await loadWorker(a.workspaceId, req.params.id);
     if (req.body.status !== "draft" && w.version === 0) throw badRequest("Publish the Worker first");
-    const [u] = await db.update(workers).set({ status: req.body.status, updatedAt: new Date() }).where(eq(workers.id, w.id)).returning();
+    const status = w.baselineVersion && req.body.status === "live" ? "canary" : req.body.status;
+    if (status === "canary" && !w.baselineVersion) throw badRequest("Start a rollout from Versions");
+    const [u] = await db.update(workers).set({ status, updatedAt: new Date() }).where(eq(workers.id, w.id)).returning();
     await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: `worker.${req.body.status === "paused" ? "paused" : req.body.status === "live" ? "resumed" : req.body.status}`, target: w.name, ip: req.ip });
     return serializeWorker(u);
   });
@@ -309,12 +341,27 @@ export const workerRoutes: FastifyPluginAsyncZod = async (app) => {
     return { data: rows.map(serializeEvalCase), summary: { total: rows.length, passed, passRate: rows.length ? passed / rows.length : 0, lastRunAt: rows.reduce<Date | null>((m, r) => (r.lastRunAt && (!m || r.lastRunAt > m) ? r.lastRunAt : m), null)?.toISOString() ?? null } };
   });
 
+  app.post("/workers/:id/evals", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ input: z.string().trim().min(1).max(5000).optional(), runId: z.string().min(1).optional(), expected: z.string().trim().min(1).max(5000), category: z.string().max(50).default("general") }) } }, async (req, reply) => {
+    const a = auth(req);
+    await loadWorker(a.workspaceId, req.params.id);
+    const { runId, expected, category } = req.body;
+    let input = req.body.input;
+    if (runId) {
+      const run = assertFound((await db.select({ input: runs.input, trigger: runs.trigger }).from(runs)
+        .where(and(eq(runs.workspaceId, a.workspaceId), eq(runs.workerId, req.params.id), eq(runs.id, runId))))[0], "Run");
+      input = JSON.stringify({ trigger: run.trigger, inputs: run.input });
+    }
+    if (!input || input.length > 5000) throw badRequest("An evaluation requires an input of 1–5000 characters.");
+    const [row] = await db.insert(evalCases).values({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, input, expected, category }).returning();
+    return reply.status(201).send(serializeEvalCase(row));
+  });
+
   app.put("/workers/:id/evals", { preHandler: app.authorize("workers:write"), schema: { tags, params: idParam, body: z.object({ cases: z.array(z.object({ id: z.string().optional(), input: z.string().min(1).max(5000), expected: z.string().min(1).max(5000), category: z.string().max(50).default("general"), score: z.number().min(0).max(1).optional(), pass: z.boolean().optional(), ms: z.number().int().min(0).optional() })).max(200) }) } }, async (req) => {
     const a = auth(req);
     await loadWorker(a.workspaceId, req.params.id);
     await db.transaction(async (tx) => {
       await tx.delete(evalCases).where(eq(evalCases.workerId, req.params.id));
-      if (req.body.cases.length) await tx.insert(evalCases).values(req.body.cases.map((c) => ({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, input: c.input, expected: c.expected, category: c.category, score: c.score ?? 0, pass: c.pass ?? false, ms: c.ms ?? 0, lastRunAt: c.score !== undefined ? new Date() : null })));
+      if (req.body.cases.length) await tx.insert(evalCases).values(req.body.cases.map((c) => ({ id: newId("evc"), workerId: req.params.id, workspaceId: a.workspaceId, input: c.input, expected: c.expected, category: c.category, score: 0, pass: false, ms: 0, lastRunAt: null })));
     });
     const rows = await db.select().from(evalCases).where(eq(evalCases.workerId, req.params.id)).orderBy(asc(evalCases.createdAt));
     return { data: rows.map(serializeEvalCase) };
