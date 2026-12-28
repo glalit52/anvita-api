@@ -38,7 +38,7 @@ describe("two-step verification and sessions", () => {
     expect(setup.otpauthUrl).toMatch(/^otpauth:\/\/totp\/Medha/);
     expect((await api.post("/v1/me/mfa/enable", { code: "000000" })).status).toBe(400);
     const enabled = (await api.post("/v1/me/mfa/enable", { code: totpCode(setup.secret) })).body;
-    expect(enabled.recoveryCodes).toHaveLength(8);
+    expect(enabled.recoveryCodes).toHaveLength(10);
     const upgraded = client(ctx.app, { token: enabled.accessToken });
     expect((await upgraded.patch("/v1/workspace/settings", { "security.mfa": true })).status).toBe(200);
 

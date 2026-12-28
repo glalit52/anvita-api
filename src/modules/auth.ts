@@ -10,10 +10,9 @@ import { AppError, badRequest, conflict, forbidden, unauthorized } from "../lib/
 import { samlLoginUrl, ssoForEmail } from "../services/saml.js";
 import { newId, randomString } from "../lib/ids.js";
 import { auth } from "../plugins/auth.js";
-import { SignJWT, jwtVerify } from "jose";
 import { decrypt, encrypt } from "../lib/crypto.js";
 import { isConsumerDomain, newTotpSecret, otpauthUrl, policyFrom, securityPolicy } from "../services/security.js";
-import { RECOVERY_CODES_COUNT, auditForUser, checkSecondFactor, claimTotpStep, createMfaChallenge, matchTotp, newRecoveryCodeSet, notifyMfa, readMfaChallenge } from "../services/mfa.js";
+import { RECOVERY_CODES_COUNT, auditForUser, checkSecondFactor, createMfaChallenge, matchTotp, newRecoveryCodeSet, notifyMfa, readMfaChallenge } from "../services/mfa.js";
 import { issueTokens, listSessions, revokeAllSessions, revokeSession, type Amr } from "../services/sessions.js";
 import { audit } from "../services/audit.js";
 import { serializeUser } from "../services/serializers.js";
