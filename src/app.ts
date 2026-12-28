@@ -103,6 +103,17 @@ export async function buildApp(opts: { logger?: boolean | object } = {}): Promis
   });
 
   app.get("/healthz", { schema: { hide: true } }, async () => ({ ok: true }));
+
+  // Google Search Console "HTML file" ownership check for the API's domain (needed for Google's OAuth
+  // brand verification). GOOGLE_SITE_VERIFICATION_FILES lists the file names Google gives, comma
+  // separated, e.g. "google1a2b3c4d5e6f7a8b.html"; each is served with the content Google expects.
+  const verifyFiles = (process.env.GOOGLE_SITE_VERIFICATION_FILES ?? "")
+    .split(",")
+    .map((f) => f.trim())
+    .filter((f) => /^google[a-z0-9]{6,64}\.html$/.test(f));
+  for (const file of verifyFiles) {
+    app.get(`/${file}`, { schema: { hide: true } }, async (_req, reply) => reply.type("text/html; charset=utf-8").send(`google-site-verification: ${file}`));
+  }
   app.get("/readyz", { schema: { hide: true } }, async (_req, reply) => {
     try {
       await sqlClient`select 1`;
