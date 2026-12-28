@@ -7,6 +7,7 @@ import { JobRunner } from "./jobs/queue.js";
 import { ensureListening } from "./services/events.js";
 import { CONNECTORS } from "./connectors/providers.js";
 import { oauthConfigured } from "./connectors/oauth.js";
+import { ssoCredentials } from "./services/sso.js";
 
 async function main() {
   const app = await buildApp();
@@ -43,8 +44,15 @@ async function main() {
   // in the deploy logs instead of as a failed Gmail search an hour after connecting.
   const oauthEnvs = [...new Set(CONNECTORS.map((c) => c.oauth?.env).filter((e): e is string => !!e))];
   const oauthReady = oauthEnvs.filter(oauthConfigured);
+  // Which OAuth client each sign-in button uses: its own ("login"), the connectors' ("shared"), or none.
+  const signIn = Object.fromEntries(
+    (["google", "microsoft"] as const).map((p) => {
+      const c = ssoCredentials(p);
+      return [p, c.id && c.secret ? c.source : "off"];
+    }),
+  );
   log.info(
-    { role: config.ROLE, env: config.NODE_ENV, oauthClients: oauthReady, model: config.ANTHROPIC_API_KEY ? "server key" : "workspace keys only" },
+    { role: config.ROLE, env: config.NODE_ENV, oauthClients: oauthReady, signIn, model: config.ANTHROPIC_API_KEY ? "server key" : "workspace keys only" },
     "anvita backend started",
   );
 

@@ -49,11 +49,12 @@ By area (all optional; features stay off until set). See `.env.example` for the 
 | Models | `ANTHROPIC_API_KEY`, `MODEL_ACT` / `MODEL_PLAN` / `MODEL_FAST`. Workspaces can also bring their own key in Settings → Models. |
 | Email | `RESEND_API_KEY`, `EMAIL_FROM` |
 | Payments & GST | `RAZORPAY_*`, `STRIPE_*`, `TRIAL_DAYS`, `SELLER_NAME`, `SELLER_GSTIN`, `SELLER_ADDRESS`, `SELLER_STATE_CODE`, `INVOICE_SAC` |
-| Sign-in | `GOOGLE_CLIENT_*`, `MICROSOFT_CLIENT_*` (SAML/SCIM are per workspace in the app) |
+| Sign-in | `GOOGLE_LOGIN_CLIENT_*`, `MICROSOFT_LOGIN_CLIENT_*`, `MICROSOFT_LOGIN_TENANT`: a sign-in-only OAuth client (`openid email profile`), API service only. Falls back to the connector clients `GOOGLE_CLIENT_*` / `MICROSOFT_CLIENT_*` when unset. SAML/SCIM are per workspace in the app |
+| Connectors | `GOOGLE_CLIENT_*`, `MICROSOFT_CLIENT_*`, `SLACK_CLIENT_*`… on the API **and** the worker (the worker renews tokens mid-run). Google step by step: [GOOGLE-OAUTH-SETUP.md](GOOGLE-OAUTH-SETUP.md) |
 | Channels | `SLACK_SIGNING_SECRET`; WhatsApp, Teams, email and voice are configured per workspace |
 | Browser push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` |
 | Workflows | `WORKFLOW_CHUNK_MS`, `WORKFLOW_MAX_STEPS`, `WORKFLOW_MAX_ACTIVE_MINUTES`, `WORKFLOW_MAX_DAYS` |
-| Platform console | `PLATFORM_ADMIN_EMAILS` (first super admins), `PLATFORM_REQUIRE_MFA` (default `true`) |
+| Anvita console | `OPS_API_TOKEN` (shared with the console API), `OPS_ALLOWED_IPS` (the console API's addresses) |
 | Observability | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `METRICS_TOKEN` |
 
 ### Provider webhooks to register

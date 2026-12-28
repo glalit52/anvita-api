@@ -139,13 +139,34 @@ keyword-only.
 
 ### Channels ([`src/channels`](src/channels))
 
-- **Slack:** point the Slack app's Event Subscriptions at `/v1/hooks/slack/events` (signed, deduped).
-  @mentions and DMs start a run in a thread that mirrors the Slack thread; the answer, file links
-  and approval/connect notices are posted back into the Slack thread.
+- **Slack:** point the Slack app's Event Subscriptions at `/v1/hooks/slack/events` (signed, deduped),
+  Interactivity at `/v1/hooks/slack/interactive`, and a slash command (e.g. `/anvita`, scope
+  `commands`) at `/v1/hooks/slack/commands`. @mentions and DMs start a run in a thread that mirrors
+  the Slack thread; the answer, file links and connect notices are posted back into the thread.
+  `/anvita <request>` posts the request in the channel and answers in a thread under it;
+  `/anvita status` shows runs in progress and approvals waiting; `/anvita help` lists commands.
+- **Approval cards in the conversation:** when a run that started in Slack or Teams pauses for
+  approval, the card itself (Approve / Reject / Review) is posted in that thread. Slack buttons go
+  through the Interactivity URL; Teams Adaptive Card buttons come back to the bot, and the presser
+  is matched to a member by the email Teams reports. Either way the usual role checks apply,
+  the decision is audited with its channel, and the card is updated with the outcome (or expiry).
+  If a card can't be posted, a link to review it is sent instead.
 - **WhatsApp Cloud API:** webhook `/v1/hooks/whatsapp` (verify token + `X-Hub-Signature-256`).
   Customer messages are answered by the live Worker bound to WhatsApp with a customer-safe prompt
   and tool set. `handoff_to_human` moves the conversation to the Inbox; while a teammate has it,
   customer messages go to the Inbox and replies from the Inbox are delivered on WhatsApp.
+- **Medha's email:** every workspace gets `medha@<workspace slug>.<MEDHA_EMAIL_DOMAIN>` (or
+  `medha+<slug>@<domain>`; `GET /v1/medha-email`). Point an inbound provider (Postmark, SendGrid
+  Inbound Parse, Mailgun) for that domain at `/v1/hooks/medha-email/<MEDHA_EMAIL_WEBHOOK_SECRET>`.
+  Members who email or CC Medha get a conversation run as them (same subject = same thread);
+  people on the workspace's allow-list can too, limited to company domains unless "company only"
+  is off. Medha replies by email from its address, and anything it sends to people outside the
+  company waits for approval unless the workspace turns that off. `POST /v1/medha-email/test`
+  runs the same pipeline from the signed-in person.
+- **Integration kill switch:** `POST /v1/connections/pause-all {reason}` stops Medha and every
+  Worker from using any connected app, MCP server or custom API (enforced in the tool gateway;
+  chat channels keep working) until `POST /v1/connections/resume-all`. Both are audited and notify
+  admins; `GET /v1/connections/pause` shows the state.
 
 ### Payments and sign-in
 
@@ -235,10 +256,34 @@ its `approvers` field (e.g. "Owner"). API keys act with builder rights limited t
 
 ## Platform console
 
-Anvita staff manage clients at `/admin` in the web app. Bootstrap the first super admins with
-`PLATFORM_ADMIN_EMAILS` (comma-separated; each needs an account and 2-step verification), then add
-support and billing staff from the console. Everything staff do is recorded in the platform audit
-log, and tenant-visible actions in the workspace's audit log too.
+Anvita staff run the platform from the separate **Anvita console** (`glalit52-anvita-console`) and its
+backend, the **console API** (`glalit52-anvita-console-api`), which has its own staff accounts, mandatory
+2-step verification, roles and a two-person rule for risky actions. The console API reads client data and
+makes every change through this service's internal ops API (`/v1/internal/ops/*`, bearer `OPS_API_TOKEN`,
+optional `OPS_ALLOWED_IPS`), so invoices, credit grants, notifications and the workspace's audit log
+("Anvita · *name*") always apply. Kill switches (pause workers, disable a connector, force re-sign-in,
+maintenance banner) and feature flags are stored here and enforced even if the console is down; clients
+see targeted announcements at `GET /v1/announcements` and their flags at `GET /v1/workspace/flags`.
+
+Tenant admin routes, all under `/v1/internal/ops/tenants/:id` (`src/modules/internal-ops-tenant.ts`).
+Every write takes `{ reason }` (3–500 characters), only touches rows of that workspace (any other id
+is a 404), answers 409 for an invalid state, writes the workspace's audit log and notifies its admins:
+
+| Route | Body / result |
+|---|---|
+| `PATCH /` | also `{ name, industry, domains, packs }` (validated like `PATCH /v1/workspace`; packs are installed/uninstalled with the pack logic) |
+| `POST /members` | `{ name, email, role }` (admin, builder, member or viewer; seat limit → 409 `plan_limit`) → `{ id, inviteLink, emailSent }` |
+| `PATCH /members/:memberId` | `{ role }` (never the owner's role, never to owner) |
+| `POST /members/:memberId/{deactivate,reactivate,remove,resend-invite,sign-out}` | owner can't be deactivated or removed; `resend-invite` (invited only) → `{ inviteLink, emailSent }`; `sign-out` revokes the person's sessions |
+| `POST /transfer-ownership` | `{ memberId }` (an active member who has signed in; the previous owner becomes admin) |
+| `POST /workers/:workerId/{pause,resume}` | |
+| `POST /runs/:runId/cancel` | queued or running runs only, through the same cancellation as `POST /v1/runs/:id/cancel` |
+| `POST /connections/:connectionId/{disconnect,force-reauth}` | |
+| `POST /{mcp-servers,custom-apis,channels,webhooks,policies}/:id/{enable,disable}` | |
+| `POST /api-keys/:keyId/revoke`, `/sso/unenforce`, `/scim-token/revoke`, `/model-key/remove` | |
+| `POST /subscription/{cancel,resume}` | cancel at the end of the period (not on a trial or the free plan); resume clears it |
+| `POST /exports` → `{ id }`; `GET /exports` | the Settings → Export JSON, built by a job and emailed to the owner; status `queued`, `ready` (built, not emailed), `delivered` or `failed` |
+| `GET /audit/verify` | `{ ok, checked }` for the workspace's hash-chained audit log |
 
 ## Testing
 
@@ -247,6 +292,12 @@ createdb anvita_test     # or set TEST_DATABASE_URL
 npm test                 # 200+ integration + unit tests against real Postgres (with pgvector)
 npm run typecheck
 ```
+
+The console's end-to-end tests seed a disposable database with
+`E2E_FIXTURES_ALLOW=1 npm run e2e:fixtures -- --out fixtures.json` (after `npm run db:migrate`): two
+workspaces ("E2E Kesar Foods", "E2E Nilgiri Pharma") with members, Workers, a queued run,
+integrations and security settings. It refuses to run without `E2E_FIXTURES_ALLOW=1` or with
+`NODE_ENV=production`, and re-running deletes and recreates them.
 
 The suite covers auth (rotation/reuse), invites and RBAC, tenant isolation, the full agent
 lifecycle (connect → approve/edit → resume; reject; deny; cancel; out-of-credits), knowledge and

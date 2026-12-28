@@ -15,6 +15,7 @@ import { CLIENT_ID_RE, newId } from "../lib/ids.js";
 import { enqueue } from "../jobs/queue.js";
 import { auth, type AuthContext } from "../plugins/auth.js";
 import { assertCredits } from "../services/credits.js";
+import { cancelRun } from "../services/runs.js";
 import { fetchEventsAfter, latestEventId, onWorkspaceEvent, publish } from "../services/events.js";
 import { serializeApproval, serializeMessage, serializeRun, serializeThread } from "../services/serializers.js";
 import { clearFeedback, feedbackForThread, feedbackSummary, setFeedback } from "../services/feedback.js";
@@ -332,33 +333,8 @@ export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.post("/runs/:id/cancel", { preHandler: app.authorize("chat:write"), schema: { tags: ["runs"], params: idParam } }, async (req) => {
     const a = auth(req);
-    const [r] = await db.update(runs).set({ status: "cancelled", endedAt: new Date() }).where(and(eq(runs.id, req.params.id), eq(runs.workspaceId, a.workspaceId), inArray(runs.status, ["queued", "running", "waiting", "waiting_approval", "waiting_auth"]))).returning();
+    const r = await cancelRun(a.workspaceId, req.params.id, { name: a.userName, userId: a.userId });
     if (!r) throw badRequest("Run is not active");
-    const cancelled = [r.id];
-    let parents = [r.id];
-    while (parents.length) {
-      const children = await db.update(runs).set({ status: "cancelled", endedAt: new Date() })
-        .where(and(eq(runs.workspaceId, a.workspaceId), inArray(runs.parentRunId, parents),
-          inArray(runs.status, ["queued", "running", "waiting", "waiting_approval", "waiting_auth"]))).returning({ id: runs.id });
-      parents = children.map(child => child.id);
-      cancelled.push(...parents);
-    }
-    const expired = await db.update(approvals).set({ status: "expired", decisionNote: "Run stopped", decidedAt: new Date() })
-      .where(and(eq(approvals.workspaceId, a.workspaceId), inArray(approvals.runId, cancelled), eq(approvals.status, "pending"))).returning();
-    for (const item of expired) {
-      await publish({ workspaceId: a.workspaceId, threadId: item.threadId, runId: item.runId, type: "approval.updated", data: serializeApproval(item) });
-      if (item.alerts.some(alert => alert.kind === "slack")) await enqueue("approval.alerts.update", { approvalId: item.id });
-    }
-    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "run.cancelled", target: r.id });
-    if (r.threadId) {
-      const [t] = await db.update(threads).set({ status: "done" }).where(eq(threads.id, r.threadId)).returning();
-      if (r.assistantMessageId) {
-        const [m] = await db.update(messages).set({ streaming: false }).where(eq(messages.id, r.assistantMessageId)).returning();
-        if (m) await publish({ workspaceId: a.workspaceId, threadId: r.threadId, type: "message.updated", data: serializeMessage(m) });
-      }
-      if (t) await publish({ workspaceId: a.workspaceId, threadId: t.id, type: "thread.updated", data: serializeThread(t) });
-    }
-    await publish({ workspaceId: a.workspaceId, runId: r.id, threadId: r.threadId, type: "run.updated", data: serializeRun(r) });
     return serializeRun(r);
   });
 

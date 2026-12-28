@@ -18,6 +18,8 @@ export interface TeamsActivity {
   recipient?: { id: string; name?: string };
   conversation: { id: string; conversationType?: string; isGroup?: boolean };
   channelData?: { tenant?: { id?: string } };
+  /** Data of an Adaptive Card Action.Submit (approval buttons). */
+  value?: unknown;
 }
 
 let jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
@@ -51,7 +53,7 @@ export async function verifyTeamsRequest(e: Endpoint, authorization: string | un
 
 /** Thread ref keeps what a reply needs: endpoint, service URL and conversation id. */
 export const teamsRef = (e: Endpoint, a: TeamsActivity) => `teams:${Buffer.from(JSON.stringify({ e: e.id, s: a.serviceUrl, c: a.conversation.id })).toString("base64url")}`;
-const parseRef = (ref: string) => JSON.parse(Buffer.from(ref.slice("teams:".length), "base64url").toString()) as { e: string; s: string; c: string };
+export const parseTeamsRef = (ref: string) => JSON.parse(Buffer.from(ref.slice("teams:".length), "base64url").toString()) as { e: string; s: string; c: string };
 
 export async function handleTeamsActivity(e: Endpoint, a: TeamsActivity) {
   if (a.type !== "message") return { ignored: a.type };
@@ -83,17 +85,42 @@ async function botToken(e: Endpoint) {
   return j.access_token;
 }
 
-export async function sendTeams(ref: string, markdown: string) {
-  const { e: endpointId, s: serviceUrl, c: conversationId } = parseRef(ref);
+async function teamsCall(endpointId: string, serviceUrl: string, path: string, init: { method: string; body?: unknown }) {
   const e = await endpointById(endpointId);
   if (!e) throw new Error("This Teams channel was removed");
   if (!validServiceUrl(serviceUrl)) throw new Error("Invalid Teams service URL");
-  const res = await fetch(`${serviceUrl.replace(/\/$/, "")}/v3/conversations/${encodeURIComponent(conversationId)}/activities`, {
-    method: "POST",
+  const res = await fetch(`${serviceUrl.replace(/\/$/, "")}/v3/conversations/${path}`, {
+    method: init.method,
     headers: { Authorization: `Bearer ${await botToken(e)}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "message", textFormat: "markdown", text: markdown.slice(0, 28_000) }),
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`Teams: ${res.status} ${await res.text().catch(() => "")}`.trim());
+  return (await res.json().catch(() => ({}))) as Record<string, unknown>;
+}
+
+/** Post an activity (text or cards) into the conversation a thread ref points at; returns its id. */
+export async function postTeamsActivity(ref: string, activity: Record<string, unknown>) {
+  const { e, s, c } = parseTeamsRef(ref);
+  const r = await teamsCall(e, s, `${encodeURIComponent(c)}/activities`, { method: "POST", body: { type: "message", ...activity } });
+  return String(r.id ?? "");
+}
+
+/** Replace an activity the bot posted earlier (e.g. an approval card once it's decided). */
+export async function updateTeamsActivity(ref: string, activityId: string, activity: Record<string, unknown>) {
+  const { e, s, c } = parseTeamsRef(ref);
+  await teamsCall(e, s, `${encodeURIComponent(c)}/activities/${encodeURIComponent(activityId)}`, { method: "PUT", body: { type: "message", id: activityId, ...activity } });
+}
+
+/** The email (or UPN) of a conversation member, from the Bot Framework roster. */
+export async function teamsMemberEmail(ref: string, userId: string) {
+  const { e, s, c } = parseTeamsRef(ref);
+  const m = await teamsCall(e, s, `${encodeURIComponent(c)}/members/${encodeURIComponent(userId)}`, { method: "GET" });
+  const email = String(m.email ?? m.userPrincipalName ?? "").toLowerCase();
+  return email.includes("@") ? email : null;
+}
+
+export async function sendTeams(ref: string, markdown: string) {
+  await postTeamsActivity(ref, { textFormat: "markdown", text: markdown.slice(0, 28_000) });
   return true;
 }

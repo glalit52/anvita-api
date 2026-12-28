@@ -17,7 +17,11 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 
 const role = process.env.ROLE ?? "all";
-const environment = process.env.SENTRY_ENVIRONMENT ?? process.env.APP_ENV ?? process.env.NODE_ENV ?? "development";
+const environment =
+  process.env.SENTRY_ENVIRONMENT ??
+  process.env.APP_ENV ??
+  process.env.NODE_ENV ??
+  "development";
 
 if (process.env.SENTRY_DSN) {
   Sentry.init({
@@ -33,7 +37,8 @@ if (process.env.SENTRY_DSN) {
 
 let sdk: NodeSDK | null = null;
 if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
-  process.env.OTEL_SERVICE_NAME ??= role === "worker" ? "anvita-worker" : "anvita-api";
+  process.env.OTEL_SERVICE_NAME ??=
+    role === "worker" ? "anvita-worker" : "anvita-api";
   sdk = new NodeSDK({
     traceExporter: new OTLPTraceExporter(),
     instrumentations: [
@@ -42,7 +47,14 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
         "@opentelemetry/instrumentation-fs": { enabled: false },
         "@opentelemetry/instrumentation-dns": { enabled: false },
         "@opentelemetry/instrumentation-net": { enabled: false },
-        "@opentelemetry/instrumentation-http": { ignoreIncomingRequestHook: (req: import("node:http").IncomingMessage) => req.url === "/healthz" || req.url === "/readyz" || req.url === "/metrics" },
+        "@opentelemetry/instrumentation-http": {
+          ignoreIncomingRequestHook: (
+            req: import("node:http").IncomingMessage,
+          ) =>
+            req.url === "/healthz" ||
+            req.url === "/readyz" ||
+            req.url === "/metrics",
+        },
       }),
     ],
   });

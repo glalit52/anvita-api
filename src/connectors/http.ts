@@ -128,7 +128,7 @@ export function googleApiDisabled(data: unknown, msg: string): ApiDisabledError 
     `https://console.cloud.google.com/apis/library/${service}${project ? `?project=${project}` : ""}`;
   const name = GOOGLE_API_NAMES[service] ?? (service ? `${service} API` : "required Google API");
   return new ApiDisabledError(
-    `The ${name} is turned off in Google Cloud project ${project ?? "(unknown)"}, which this server's Google sign-in uses. An admin of that project needs to enable it at ${activationUrl} — then choose “Test again”; there's no need to sign in again.`,
+    `The ${name} is turned off in Google Cloud project ${project ?? "(unknown)"}, which Medha's Google connectors use. An admin of that project needs to enable it at ${activationUrl} — then choose “Test again”; there's no need to reconnect.`,
     activationUrl,
     service,
     project,

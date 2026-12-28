@@ -18,7 +18,8 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:backup": "scripts/backup.sh"
+    "db:backup": "scripts/backup.sh",
+    "e2e:fixtures": "tsx scripts/e2e-fixtures.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0",
