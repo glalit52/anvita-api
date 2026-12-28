@@ -208,7 +208,7 @@ export async function subscribe(workspaceId: string, o: { plan: PlanId; interval
   return { mode: "checkout" as const, provider: "stripe" as const, sessionId: session.id, url: session.url };
 }
 
-export async function cancelSubscription(workspaceId: string, actor: string) {
+export async function cancelSubscription(workspaceId: string, actor: string, o: { actorType?: "user" | "system"; reason?: string } = {}) {
   const s = await getSubscription(workspaceId);
   if (s.plan === "starter") throw badRequest("You're on the free plan");
   if (s.status === "trialing") {
@@ -217,17 +217,17 @@ export async function cancelSubscription(workspaceId: string, actor: string) {
   }
   await cancelAtProvider(s, false);
   const [u] = await db.update(subscriptions).set({ cancelAtPeriodEnd: true, pendingPlan: "starter", updatedAt: new Date() }).where(eq(subscriptions.workspaceId, workspaceId)).returning();
-  await audit({ workspaceId, actor, action: "billing.cancelled", target: `${planById[s.plan as PlanId]?.name ?? s.plan} ends ${s.currentPeriodEnd.toISOString().slice(0, 10)}` });
+  await audit({ workspaceId, actor, actorType: o.actorType ?? "user", action: "billing.cancelled", target: `${planById[s.plan as PlanId]?.name ?? s.plan} ends ${s.currentPeriodEnd.toISOString().slice(0, 10)}${o.reason ? ` · ${o.reason}` : ""}` });
   return u;
 }
 
-export async function resumeSubscription(workspaceId: string, actor: string) {
+export async function resumeSubscription(workspaceId: string, actor: string, o: { actorType?: "user" | "system"; reason?: string } = {}) {
   const s = await getSubscription(workspaceId);
   if (!s.cancelAtPeriodEnd) return s;
   if (s.provider === "stripe" && s.providerRef) await provider(`https://api.stripe.com/v1/subscriptions/${s.providerRef}`, { auth: stripeAuth(), form: { cancel_at_period_end: "false" } });
   if (s.provider === "razorpay") throw badRequest("Razorpay subscriptions can't be resumed after cancelling — subscribe again");
   const [u] = await db.update(subscriptions).set({ cancelAtPeriodEnd: false, pendingPlan: null, updatedAt: new Date() }).where(eq(subscriptions.workspaceId, workspaceId)).returning();
-  await audit({ workspaceId, actor, action: "billing.resumed", target: planById[s.plan as PlanId]?.name ?? s.plan });
+  await audit({ workspaceId, actor, actorType: o.actorType ?? "user", action: "billing.resumed", target: `${planById[s.plan as PlanId]?.name ?? s.plan}${o.reason ? ` · ${o.reason}` : ""}` });
   return u;
 }
 
