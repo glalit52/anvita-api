@@ -53,9 +53,13 @@ Current addresses (change them everywhere below if you move to your own domain):
    - Application home page: `<WEB>`
    - Privacy policy: `<WEB>/privacy`
    - Terms of service: `<WEB>/terms`
-   - Authorized domains (click **Add domain** for each, with no `https://`):
-     - `medha-web-production.up.railway.app`
-     - `medha-api-production-a7ee790d.up.railway.app`
+   - Authorized domains: click **Add domain** for each line, with no `https://`:
+
+     ```
+     medha-web-production.up.railway.app
+     medha-api-production-a7ee790d.up.railway.app
+     ```
+
    - App logo: **leave it empty for now.** Google won't show a logo until the brand is verified, and
      verification needs a domain you own. Add the logo when you move to your own domain.
    - Click **Save**.
@@ -76,8 +80,12 @@ Current addresses (change them everywhere below if you move to your own domain):
    - Application type: **Web application**.
    - Name: `Medha web sign-in`.
    - Authorized JavaScript origins: leave empty.
-   - Authorized redirect URIs: `<API>/v1/auth/sso/google/callback`, which is
-     `https://medha-api-production-a7ee790d.up.railway.app/v1/auth/sso/google/callback`
+   - Authorized redirect URIs: paste this line exactly, with no backticks or spaces:
+
+     ```
+     https://medha-api-production-a7ee790d.up.railway.app/v1/auth/sso/google/callback
+     ```
+
    - Click **Create**, then **copy the Client ID and Client secret, or click Download JSON, before closing
      the dialog.** Google shows the secret only once. If you lose it, open the client and click **Add secret**.
 
@@ -152,8 +160,12 @@ You don't need to enable any APIs in this project.
    - Application type: **Web application**.
    - Name: `Medha connectors`.
    - Authorized JavaScript origins: leave empty.
-   - Authorized redirect URIs: `<API>/v1/oauth/callback`, which is
-     `https://medha-api-production-a7ee790d.up.railway.app/v1/oauth/callback`
+   - Authorized redirect URIs: paste this line exactly, with no backticks or spaces:
+
+     ```
+     https://medha-api-production-a7ee790d.up.railway.app/v1/oauth/callback
+     ```
+
    - Click **Create** and copy the Client ID and Client secret now, or download the JSON.
 
 ---
@@ -204,6 +216,7 @@ Railway restarts both services when the settings change. No code deploy is neede
 
 | What you see | Cause and fix |
 |---|---|
+| "Invalid redirect: Must use either http or https as the scheme" | Backticks or a space were pasted with the address. The field must start with `https://` and contain nothing else. |
 | `Error 403: access_denied` when connecting | The connector project is in **Testing** and that Google account isn't a test user. Add it under **Audience → Test users**, or publish the app (step 2.6). |
 | `Error 400: redirect_uri_mismatch` | The redirect URI in the client doesn't exactly match. Sign-in uses `…/v1/auth/sso/google/callback`; connectors use `…/v1/oauth/callback`. Check for `https`, a trailing slash, and that you edited the right project. |
 | `Error 401: invalid_client` / `deleted_client` | Railway still has keys from a deleted or different project. Copy the ID and secret again from the new client. |
