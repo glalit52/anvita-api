@@ -4,14 +4,19 @@ import { badRequest } from "../lib/errors.js";
 import { randomString } from "../lib/ids.js";
 
 /**
- * Sign-in with Google / Microsoft (OpenID Connect authorization-code flow). Uses the same OAuth
- * clients as the connectors (`GOOGLE_CLIENT_ID`… / `MICROSOFT_CLIENT_ID`…); register
- * `<PUBLIC_URL>/v1/auth/sso/<provider>/callback` as a redirect URI.
+ * Sign-in with Google / Microsoft (OpenID Connect authorization-code flow).
+ *
+ * Sign-in has its own OAuth client, separate from the connectors' one: `GOOGLE_LOGIN_CLIENT_ID` /
+ * `GOOGLE_LOGIN_CLIENT_SECRET` (and `MICROSOFT_LOGIN_…`). It only asks for `openid email profile`,
+ * so it can be published to everyone without Google's restricted-scope review, while the
+ * connectors' client (`GOOGLE_CLIENT_ID`…, Gmail/Drive scopes) is verified or kept in testing on
+ * its own schedule. When no sign-in client is set, the connectors' client is used, as before.
+ * Register `<PUBLIC_URL>/v1/auth/sso/<provider>/callback` as the sign-in client's redirect URI.
  */
 
 export type SsoProvider = "google" | "microsoft";
 
-const tenant = () => process.env.MICROSOFT_TENANT ?? "common";
+const tenant = () => process.env.MICROSOFT_LOGIN_TENANT || process.env.MICROSOFT_TENANT || "common";
 const PROVIDERS = {
   google: { env: "GOOGLE", authorize: () => "https://accounts.google.com/o/oauth2/v2/auth", token: () => "https://oauth2.googleapis.com/token", jwks: "https://www.googleapis.com/oauth2/v3/certs", issuer: (iss: string) => iss === "https://accounts.google.com" || iss === "accounts.google.com" },
   microsoft: {
@@ -26,7 +31,15 @@ const PROVIDERS = {
 
 const jwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 const secret = new TextEncoder().encode(config.JWT_SECRET);
-const creds = (p: SsoProvider) => ({ id: process.env[`${PROVIDERS[p].env}_CLIENT_ID`], secret: process.env[`${PROVIDERS[p].env}_CLIENT_SECRET`] });
+/** The dedicated sign-in client when both its keys are set, otherwise the connectors' client. */
+export function ssoCredentials(p: SsoProvider): { id?: string; secret?: string; source: "login" | "shared" } {
+  const env = PROVIDERS[p].env;
+  const id = process.env[`${env}_LOGIN_CLIENT_ID`];
+  const secret = process.env[`${env}_LOGIN_CLIENT_SECRET`];
+  if (id && secret) return { id, secret, source: "login" };
+  return { id: process.env[`${env}_CLIENT_ID`], secret: process.env[`${env}_CLIENT_SECRET`], source: "shared" };
+}
+const creds = ssoCredentials;
 
 export const ssoProviders = () => ({ google: !!(creds("google").id && creds("google").secret), microsoft: !!(creds("microsoft").id && creds("microsoft").secret) });
 export const ssoRedirectUri = (p: SsoProvider) => `${config.PUBLIC_URL}/v1/auth/sso/${p}/callback`;
