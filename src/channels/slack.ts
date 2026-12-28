@@ -21,7 +21,7 @@ export interface SlackEventEnvelope {
   event: { type: string; channel: string; channel_type?: string; user?: string; text?: string; ts: string; thread_ts?: string; bot_id?: string; subtype?: string };
 }
 
-/** Turn an @mention or DM into an Anvita run in the matching thread. */
+/** Turn an @mention or DM into a Medha run in the matching thread. */
 export async function handleSlackEvent(env: SlackEventEnvelope, log: FastifyBaseLogger) {
   const ev = env.event;
   if (ev.bot_id || ev.subtype || !ev.user || !ev.text) return;
@@ -81,12 +81,12 @@ export async function handleSlackInteraction(p: SlackInteraction) {
   const action = p.actions?.find((a) => a.action_id === "approval.approve" || a.action_id === "approval.reject");
   if (!action?.value) return;
   const conn = await connectionByExternalId("slack", p.team.id);
-  if (!conn) return respond(p.response_url, "This Slack workspace isn't connected to Anvita any more.");
+  if (!conn) return respond(p.response_url, "This Slack workspace isn't connected to Medha any more.");
   const call = makeCaller("slack", conn.id, conn.credentials);
   const u = await call<{ ok: boolean; user?: { profile?: { email?: string } } }>(`https://slack.com/api/users.info?user=${encodeURIComponent(p.user.id)}`).catch(() => null);
   const email = u?.user?.profile?.email;
   const who = email ? await deciderFor(conn.workspaceId, { email }) : null;
-  if (!who) return respond(p.response_url, "I couldn't match your Slack account to an Anvita member (the email addresses must match).");
+  if (!who) return respond(p.response_url, "I couldn't match your Slack account to a Medha member (the email addresses must match).");
   try {
     const row = await decideApproval(conn.workspaceId, action.value, who, action.action_id === "approval.approve" ? "approved" : "rejected", { via: "slack" });
     await respond(p.response_url, `${row.status === "approved" ? "✅ Approved" : "❌ Rejected"}: ${row.title}`);

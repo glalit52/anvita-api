@@ -27,7 +27,7 @@ export type Run = typeof runs.$inferSelect;
 export const appName = (id: string) => appById[id]?.name ?? id;
 
 export async function runActor(run: Run): Promise<ToolContext["actor"]> {
-  if (run.kind === "agent" && !run.workerId) return { type: "agent", name: "Anvita" };
+  if (run.kind === "agent" && !run.workerId) return { type: "agent", name: "Medha" };
   const [w] = await db.select({ name: workers.name }).from(workers).where(eq(workers.id, run.workerId ?? ""));
   return { type: "worker", name: w?.name ?? "Worker" };
 }
@@ -36,7 +36,7 @@ export async function runActor(run: Run): Promise<ToolContext["actor"]> {
 export async function resolveConnection(run: Run, tool: ToolDef): Promise<ToolContext["connection"] | "missing"> {
   if (!tool.needsConnection || SYSTEM_APPS.has(tool.appId)) return null;
   const [conn] = await db.select().from(connections).where(and(eq(connections.workspaceId, run.workspaceId), eq(connections.appId, tool.appId)));
-  if (!conn || conn.status !== "healthy") return "missing";
+  if (!conn?.credentialsEnc || conn.mode !== "live" || conn.status !== "healthy") return "missing";
   await db.update(connections).set({ actionsUsed30d: sql`${connections.actionsUsed30d} + 1` }).where(eq(connections.id, conn.id));
   const creds = parseCredentials(conn.credentialsEnc);
   return creds ? { id: conn.id, credentials: creds } : null;
@@ -67,9 +67,9 @@ export async function policyGate(run: Run, tool: ToolDef, input: Record<string, 
   }
   const facts = { action: tool.action, app: tool.appId, actor: ctx.actor.type, side_effect: tool.sideEffect, ...(tool.facts?.(input, ctx) ?? {}) };
   let decision: Decision = tool.sideEffect === "none" ? { effect: "allow", reason: "" } : await evaluatePolicies(run.workspaceId, tool.action, tool.sideEffect, facts);
-  // Regulated-data mode: nothing leaves Anvita without a person looking at it first.
+  // Regulated-data mode: nothing leaves Medha without a person looking at it first.
   if (decision.effect === "allow" && tool.sideEffect === "external" && (await securityPolicy(run.workspaceId)).regulated) {
-    decision = { effect: "approve", reason: "Regulated-data mode: a person reviews everything sent outside Anvita", approvers: "Admin" };
+    decision = { effect: "approve", reason: "Regulated-data mode: a person reviews everything sent outside Medha", approvers: "Admin" };
   }
   if (decision.effect === "deny") {
     await audit({ workspaceId: run.workspaceId, actor: ctx.actor.name, actorType: ctx.actor.type, action: "policy.denied", target: `${tool.action} · ${decision.policyName ?? "default"}`, payload: { runId: run.id } });
@@ -102,7 +102,7 @@ export function defaultApproval(tool: Pick<ToolDef, "action" | "label">, input: 
 export async function createApproval(
   run: Run,
   ctx: ToolContext,
-  a: { callId: string; title: string; action: string; appId: string; reason: string; risk: "low" | "medium" | "high"; preview: ApprovalPreview; payload: Record<string, unknown>; policyId?: string | null; approvers: string; timeoutMs?: number },
+  a: { callId: string; excludedUserId?: string; title: string; action: string; appId: string; reason: string; risk: "low" | "medium" | "high"; preview: ApprovalPreview; payload: Record<string, unknown>; policyId?: string | null; approvers: string; timeoutMs?: number },
 ) {
   const [row] = await db
     .insert(approvals)
@@ -111,6 +111,7 @@ export async function createApproval(
       workspaceId: run.workspaceId,
       runId: run.id,
       toolUseId: a.callId,
+      excludedUserId: a.excludedUserId,
       threadId: run.threadId,
       title: a.title.slice(0, 200),
       action: a.action,
@@ -128,7 +129,7 @@ export async function createApproval(
     })
     .returning();
   await publish({ workspaceId: run.workspaceId, threadId: run.threadId, runId: run.id, type: "approval.created", data: serializeApproval(row) });
-  await notify({ workspaceId: run.workspaceId, appId: a.appId, title: `${a.title} needs your approval`, meta: `${ctx.actor.name} · just now`, href: "/approvals", minRole: row.approverRole ?? "member" });
+  await notify({ workspaceId: run.workspaceId, appId: a.appId, title: `${a.title} needs your approval`, meta: `${ctx.actor.name} · just now`, href: `/approvals?id=${encodeURIComponent(row.id)}`, minRole: row.approverRole ?? "member" });
   await emitWebhook(run.workspaceId, "approval.requested", serializeApproval(row));
   await enqueue("approval.alert", { approvalId: row.id }, { maxAttempts: 3 });
   await audit({ workspaceId: run.workspaceId, actor: ctx.actor.name, actorType: ctx.actor.type, action: "approval.requested", target: `${a.action} · ${a.title}`, payload: { approvalId: row.id, runId: run.id } });

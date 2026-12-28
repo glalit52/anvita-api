@@ -17,6 +17,7 @@ import { getBalance } from "../services/credits.js";
 import { sendEmail } from "../services/email.js";
 import { roleAtLeast } from "../services/rbac.js";
 import { serializeMember } from "../services/serializers.js";
+import { DELETION_GRACE_DAYS, cancelWorkspaceDeletion, exportWorkspace, leaveWorkspace, ownerRequestedDeletion, scheduleWorkspaceDeletion } from "../services/lifecycle.js";
 
 const role = z.enum(["owner", "admin", "builder", "member", "viewer"]);
 
@@ -27,7 +28,59 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app) => {
     const a = auth(req);
     const ws = assertFound((await db.select().from(workspaces).where(eq(workspaces.id, a.workspaceId)))[0], "Workspace");
     const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(memberships).where(eq(memberships.workspaceId, ws.id));
-    return { id: ws.id, name: ws.name, slug: ws.slug, plan: ws.plan, region: ws.region, domains: ws.domains, renewsOn: ws.renewsAt?.toISOString() ?? null, members: n, installedPacks: ws.installedPacks, role: a.role, ...(await getBalance(ws.id)) };
+    const lifecycle = {
+      status: ws.status,
+      deletionScheduledAt: ws.status === "pending_deletion" ? (ws.deletionScheduledAt?.toISOString() ?? null) : null,
+      /** Owners can cancel a deletion they asked for; a deletion Medha support scheduled can't be cancelled here. */
+      deletionCancellable: ownerRequestedDeletion(ws.status, ws.statusReason),
+    };
+    return { id: ws.id, name: ws.name, slug: ws.slug, plan: ws.plan, region: ws.region, domains: ws.domains, renewsOn: ws.renewsAt?.toISOString() ?? null, members: n, installedPacks: ws.installedPacks, role: a.role, lifecycle, ...(await getBalance(ws.id)) };
+  });
+
+  // ─── Lifecycle: export, delete, leave ───
+
+  /** Download the workspace's data as JSON (no credentials, secrets or tokens). */
+  app.get("/workspace/export", { preHandler: app.authorize("workspace:manage"), schema: { tags } }, async (req, reply) => {
+    const a = auth(req);
+    const data = await exportWorkspace(a.workspaceId, { name: a.userName, email: a.email });
+    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "workspace.exported", target: `${data.threads.length} chats, ${data.workers.length} Workers, ${data.members.length} members`, ip: req.ip });
+    const file = `medha-${data.workspace.slug}-${data.exportedAt.slice(0, 10)}.json`;
+    return reply.header("content-type", "application/json; charset=utf-8").header("content-disposition", `attachment; filename="${file}"`).header("cache-control", "no-store").send(JSON.stringify(data, null, 2));
+  });
+
+  /**
+   * Schedule the workspace for deletion (owners only, confirmed by typing its name). It turns
+   * read-only at once; data is deleted after the grace period unless an owner cancels.
+   */
+  app.post("/workspace/deletion", { preHandler: app.authorize("workspace:manage"), schema: { tags, body: z.object({ confirmName: z.string().max(200) }) } }, async (req) => {
+    const a = auth(req);
+    if (a.role !== "owner" || !a.userId) throw forbidden("Only an owner can delete the workspace");
+    const ws = assertFound((await db.select().from(workspaces).where(eq(workspaces.id, a.workspaceId)))[0], "Workspace");
+    if (req.body.confirmName.trim() !== ws.name.trim()) throw badRequest("Type the workspace name exactly as shown to confirm");
+    if (ws.status === "pending_deletion") throw conflict("This workspace is already scheduled for deletion");
+    const r = await scheduleWorkspaceDeletion(a.workspaceId, { actor: a.userName, actorId: a.userId, ip: req.ip });
+    const owners = await db.select({ email: memberships.email }).from(memberships).where(and(eq(memberships.workspaceId, a.workspaceId), eq(memberships.role, "owner"), eq(memberships.status, "active")));
+    const day = r.deletionScheduledAt.toUTCString().slice(0, 16);
+    for (const o of owners) {
+      void sendEmail({ to: o.email, subject: `${ws.name} will be deleted on ${day}`, text: `${a.userName} scheduled the Medha workspace “${ws.name}” for deletion.\n\nIt's read-only now. All of its data (chats, Workers, knowledge, connections and the audit log) will be permanently deleted on ${day}.\n\nChanged your mind? An owner can cancel any time before then: ${config.WEB_URL}/settings\n` }, req.log).catch(() => {});
+    }
+    return { status: "pending_deletion", deletionScheduledAt: r.deletionScheduledAt.toISOString(), graceDays: DELETION_GRACE_DAYS, billingCancelled: r.billingCancelled };
+  });
+
+  /** Cancel a deletion an owner scheduled. */
+  app.delete("/workspace/deletion", { preHandler: app.authorize("workspace:manage"), schema: { tags } }, async (req) => {
+    const a = auth(req);
+    if (a.role !== "owner") throw forbidden("Only an owner can cancel the deletion");
+    await cancelWorkspaceDeletion(a.workspaceId, { actor: a.userName, actorId: a.userId, ip: req.ip });
+    return { status: "active" };
+  });
+
+  /** Leave this workspace (anyone but its last owner or only member). */
+  app.post("/workspace/leave", { preHandler: app.authorize(), schema: { tags } }, async (req, reply) => {
+    const a = auth(req);
+    if (!a.userId || a.apiKeyId || a.support) throw forbidden("Only a signed-in member can leave a workspace");
+    await leaveWorkspace(a.workspaceId, { id: a.userId, name: a.userName, email: a.email }, req.ip);
+    return reply.status(204).send();
   });
 
   app.patch("/workspace", { preHandler: app.authorize("workspace:manage"), schema: { tags, body: z.object({ name: z.string().trim().min(1).max(100).optional(), region: z.string().max(64).optional(), domains: z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)).max(20).optional() }) } }, async (req) => {
@@ -58,7 +111,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app) => {
       checks: [
         c("pii", "PII redaction in logs and audit", p.piiRedaction, p.regulated ? "Always on in regulated-data mode" : "Aadhaar, PAN, phone, card and bank numbers are masked"),
         c("approvals", "Human approval for anything sent outside", p.regulated, p.regulated ? "Every external action waits for an admin" : "Set by your policies"),
-        c("web", "Web search", !p.allowWeb || !p.regulated, p.allowWeb ? "Agents may search the web" : "Off: prompts stay inside Anvita"),
+        c("web", "Web search", !p.allowWeb || !p.regulated, p.allowWeb ? "Agents may search the web" : "Web search is disabled"),
         c("mfa", "2-step verification required", p.mfa, `${withMfa} of ${members.length} members use it${p.mfa ? "" : "; require it in Settings → Security"}`),
         c("sso", "Single sign-on", !!sso?.enabled, sso?.enabled ? "SAML SSO is on" : "Not configured"),
         c("retention", "Data retention period", !!p.retentionDays, p.retentionDays ? `Conversations deleted after ${p.retentionDays} days` : "Kept until deleted"),
@@ -138,7 +191,7 @@ export const workspaceRoutes: FastifyPluginAsyncZod = async (app) => {
     const [m] = await db.insert(memberships).values({ id: newId("mem"), workspaceId: a.workspaceId, email: req.body.email, name: req.body.name, role: req.body.role, status: "invited", inviteTokenHash: sha256(token), invitedBy: a.userId }).returning();
     const [ws] = await db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, a.workspaceId));
     const link = `${config.WEB_URL}/invite/${token}`;
-    const sent = await sendEmail({ to: req.body.email, subject: `${a.userName} invited you to ${ws?.name} on Anvita`, text: `${a.userName} invited you to join ${ws?.name} on Anvita AI as ${req.body.role}.\n\nAccept the invite: ${link}\n\nThis link expires in 14 days.` }, req.log).catch((e) => {
+    const sent = await sendEmail({ to: req.body.email, subject: `${a.userName} invited you to ${ws?.name} on Medha`, text: `${a.userName} invited you to join ${ws?.name} on Medha as ${req.body.role}.\n\nAccept the invite: ${link}\n\nThis link expires in 14 days.` }, req.log).catch((e) => {
       req.log.warn({ err: e }, "invite email failed");
       return false;
     });

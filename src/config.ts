@@ -35,7 +35,7 @@ const schema = z.object({
   MODEL_ACT: z.string().default("claude-sonnet-5-5"),
   MODEL_PLAN: z.string().default("claude-opus-5-5"),
   MODEL_FAST: z.string().default("claude-haiku-5-5"),
-  /** "anthropic" calls Claude; "scripted" is a deterministic offline model for dev/tests/demos. Default: anthropic when a key is set. */
+  /** "anthropic" calls Claude; "scripted" is available only in automated tests. */
   MODEL_PROVIDER: z.enum(["anthropic", "scripted"]).optional(),
   AGENT_MAX_STEPS: z.coerce.number().int().default(24),
   AGENT_MAX_TOKENS: z.coerce.number().int().default(16000),
@@ -51,6 +51,12 @@ const schema = z.object({
   /** Per-client limit on login/signup/refresh/invite endpoints (brute-force protection). */
   AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().default(10),
   SIGNUP_ENABLED: bool.default(true),
+  /**
+   * "required": new accounts (password, Google, Microsoft, invite) must confirm their email address
+   * before they can sign in. "off": new accounts are marked verified as they're created; only for
+   * environments that can't send email yet.
+   */
+  EMAIL_VERIFICATION: z.enum(["required", "off"]).default("required"),
   /** Credits granted to a new workspace (Business plan default from the product spec). */
   DEFAULT_PLAN_CREDITS: z.coerce.number().int().default(200000),
 
@@ -75,7 +81,7 @@ const schema = z.object({
   SELLER_STATE_CODE: z.string().default("29"),
   /** SAC for SaaS / online information services. */
   INVOICE_SAC: z.string().default("998315"),
-  /** Signing secret of the Anvita Slack app (Events API). */
+  /** Signing secret of the Medha Slack app (Events API). */
   SLACK_SIGNING_SECRET: z.string().optional(),
   /** Web Push (VAPID). Generate with `npx web-push generate-vapid-keys`. Unset: browser push is off. */
   VAPID_PUBLIC_KEY: z.string().optional(),
@@ -115,7 +121,7 @@ const schema = z.object({
   SANDBOX_MEMORY_MB: z.coerce.number().int().default(1024),
   SANDBOX_CPUS: z.coerce.number().default(1),
   SANDBOX_MAX_CONCURRENCY: z.coerce.number().int().default(4),
-  EMAIL_FROM: z.string().default("Anvita <no-reply@anvita.ai>"),
+  EMAIL_FROM: z.string().default("Medha <no-reply@anvita.ai>"),
 });
 
 export type Config = z.infer<typeof schema>;
@@ -147,5 +153,5 @@ export function sandboxProvider(): "docker" | "process" | "disabled" {
 }
 
 export function modelProvider(): "anthropic" | "scripted" {
-  return config.MODEL_PROVIDER ?? (config.ANTHROPIC_API_KEY ? "anthropic" : "scripted");
+  return config.NODE_ENV === "test" && config.MODEL_PROVIDER !== "anthropic" ? "scripted" : "anthropic";
 }

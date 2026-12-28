@@ -4,11 +4,17 @@ import { db } from "../../db/client.js";
 import { artifacts, memories } from "../../db/schema.js";
 import { newId } from "../../lib/ids.js";
 import { searchKnowledge } from "../../services/knowledge.js";
-import { demoData } from "./demo-data.js";
-import { hasLiveDriver, runLive } from "../../connectors/index.js";
+import { runLive } from "../../connectors/index.js";
 import type { ToolContext, ToolDef, ToolResult } from "./types.js";
 import { DOMAIN_TOOLS } from "./domain.js";
 import { assertPublicUrl } from "../../lib/net.js";
+
+/** Models sometimes wrap whole files in a Markdown fence; store the file itself. */
+export function normaliseArtifact(kind: string, content: string): string {
+  const fenced = content.trim().match(/^```[\w-]*[^\n]*\n([\s\S]*?)\n?```\s*$/);
+  const body = fenced ? fenced[1] : content;
+  return kind === "app" || kind === "dashboard" ? body.trim() : body;
+}
 
 const str = (description: string) => ({ type: "string", description });
 const appName = (id: string) => appById[id]?.name ?? id;
@@ -17,14 +23,10 @@ function emailDomain(addr: string) {
   return addr.split("@")[1]?.toLowerCase().trim() ?? "";
 }
 
-/**
- * Run an app action through the connector layer: the live driver when the connection has
- * credentials, otherwise the clearly-labelled demo driver (so flows work before apps are set up).
- */
 async function runConnector(appId: string, action: string, input: Record<string, unknown>, ctx: ToolContext, summarize: (out: Record<string, any>) => string): Promise<ToolResult> {
-  const live = ctx.connection && hasLiveDriver(action);
-  const output = live ? await runLive(appId, action, input, ctx.connection!) : demoData(action, input);
-  return { output, summary: `${summarize(output)}${live ? "" : " · demo data"}`, credits: 2 };
+  if (!ctx.connection) throw new Error(`Connect ${appName(appId)} before running this action.`);
+  const output = await runLive(appId, action, input, ctx.connection);
+  return { output, summary: summarize(output), credits: 2 };
 }
 
 type Summ = (out: Record<string, any>) => string;
@@ -84,7 +86,7 @@ export const TOOLS: ToolDef[] = [
     action: "memory.read",
     appId: "anvita",
     kind: "kb",
-    description: "Look up what Anvita has learned about this workspace (facts, preferences, glossary, people, processes).",
+    description: "Look up what Medha has learned about this workspace (facts, preferences, glossary, people, processes).",
     inputSchema: { type: "object", properties: { query: str("Keywords") }, required: ["query"] },
     sideEffect: "none",
     needsConnection: false,
@@ -92,7 +94,7 @@ export const TOOLS: ToolDef[] = [
     execute: async (input: { query: string }, ctx) => {
       const words = (input.query.match(/[\p{L}\p{N}]{3,}/gu) ?? []).slice(0, 6);
       const rows = words.length
-        ? await db.select().from(memories).where(and(eq(memories.workspaceId, ctx.workspaceId), or(...words.map((w) => ilike(memories.content, `%${w}%`))))).orderBy(desc(memories.uses)).limit(8)
+        ? await db.select().from(memories).where(and(eq(memories.workspaceId, ctx.workspaceId), eq(memories.scope, "workspace"), or(...words.map((w) => ilike(memories.content, `%${w}%`))))).orderBy(desc(memories.uses)).limit(8)
         : [];
       if (rows.length) await db.update(memories).set({ uses: sql`${memories.uses} + 1`, lastUsedAt: new Date() }).where(sql`${memories.id} in ${rows.map((r) => r.id)}`);
       return { output: { memories: rows.map((r) => ({ type: r.type, content: r.content })) }, summary: `${rows.length} memories`, credits: 0 };
@@ -109,7 +111,10 @@ export const TOOLS: ToolDef[] = [
     needsConnection: false,
     label: () => "Saved to memory",
     execute: async (input: { content: string; type?: string }, ctx) => {
-      await db.insert(memories).values({ id: newId("mem"), workspaceId: ctx.workspaceId, scope: "workspace", type: (input.type as "fact") ?? "fact", content: input.content.slice(0, 500), source: `Learned in chat (${ctx.onBehalfOf.name})`, sourceRunId: ctx.runId });
+      const personal = input.type === "preference" && ctx.actor.type === "agent";
+      if (personal && !ctx.onBehalfOf.userId) throw new Error("Sign in to save personal preferences");
+      await db.insert(memories).values({ id: newId("mem"), workspaceId: ctx.workspaceId, scope: personal ? "user" : "workspace",
+        scopeId: personal ? ctx.onBehalfOf.userId : null, type: (input.type as "fact") ?? "fact", content: input.content.slice(0, 500), source: `Learned in chat (${ctx.onBehalfOf.name})`, sourceRunId: ctx.runId });
       return { output: { saved: true }, summary: input.content.slice(0, 60), credits: 0 };
     },
   },
@@ -118,7 +123,11 @@ export const TOOLS: ToolDef[] = [
     action: "artifact.create",
     appId: "sandbox",
     kind: "code",
-    description: "Create a deliverable file for the user: a report/document (markdown), a spreadsheet (CSV), a chart spec (Vega-Lite JSON), or a dashboard/app (self-contained HTML). Put the full content in `content`.",
+    description:
+      "Create a deliverable file for the user: a report/document (markdown), a spreadsheet (CSV), a chart spec (Vega-Lite JSON), or a dashboard/app (HTML). Put the full content in `content`, with no Markdown code fences. " +
+      "For dashboard/app: one complete document (<!DOCTYPE html><html><head>…</head><body>…</body></html>) with all CSS and JavaScript inline and plain browser JavaScript (no JSX, no build step, no imports from local files). " +
+      "Render the visible UI in HTML so the page is never blank, even before scripts run. It previews in a sandbox: storage lasts only for the session, so keep state in variables and treat localStorage as optional; there's no login or backend, so embed any data it needs. " +
+      "Keep it compact enough to write in one go; if it's long, simplify rather than leaving it unfinished.",
     inputSchema: {
       type: "object",
       properties: {
@@ -134,8 +143,13 @@ export const TOOLS: ToolDef[] = [
     label: (i: { title: string }) => `Built ${i.title}`,
     execute: async (input: { kind: "pdf" | "doc" | "sheet" | "chart" | "dashboard" | "app"; title: string; subtitle?: string; content: string }, ctx) => {
       const mime = { pdf: "text/markdown", doc: "text/markdown", sheet: "text/csv", chart: "application/json", dashboard: "text/html", app: "text/html" }[input.kind];
+      const content = normaliseArtifact(input.kind, input.content);
+      if (mime === "text/html" && !/<\/html>\s*$/i.test(content) && /<html/i.test(content)) {
+        // A document that opens but never closes was cut off mid-write; saving it would preview blank.
+        throw new Error("The app's HTML is incomplete (it stops before </html>). Write a shorter, complete version.");
+      }
       const id = newId("art");
-      await db.insert(artifacts).values({ id, workspaceId: ctx.workspaceId, runId: ctx.runId, threadId: ctx.threadId, kind: input.kind, title: input.title, subtitle: input.subtitle ?? null, mime, sizeBytes: Buffer.byteLength(input.content), content: input.content });
+      await db.insert(artifacts).values({ id, workspaceId: ctx.workspaceId, runId: ctx.runId, threadId: ctx.threadId, kind: input.kind, title: input.title, subtitle: input.subtitle ?? null, mime, sizeBytes: Buffer.byteLength(content), content });
       return { output: { artifact_id: id, title: input.title }, summary: input.subtitle ?? input.title, credits: 5, artifactId: id };
     },
   },
@@ -255,8 +269,14 @@ export const TOOLS: ToolDef[] = [
   readTool({ name: "freshdesk_tickets_search", action: "freshdesk.tickets.search", appId: "freshdesk", label: "Searched Freshdesk tickets", description: "Search Freshdesk tickets (Freshdesk query syntax, e.g. status:2).", properties: { query: str("Query") }, summary: (o) => `${o.total ?? 0} tickets` }),
   readTool({ name: "intercom_conversations_search", action: "intercom.conversations.search", appId: "intercom", label: "Searched Intercom conversations", description: "List Intercom conversations by state.", properties: { state: { type: "string", enum: ["open", "closed", "snoozed"] } }, summary: (o) => `${o.total ?? 0} conversations` }),
   readTool({ name: "mailchimp_campaigns", action: "mailchimp.campaigns.list", appId: "mailchimp", label: "Fetched Mailchimp campaigns", description: "Recent Mailchimp campaigns with open and click rates.", properties: {}, summary: (o) => `${n(o.campaigns)} campaigns` }),
-  readTool({ name: "notion_search", action: "notion.search", appId: "notion", label: "Searched Notion", description: "Search Notion pages and databases shared with Anvita.", properties: { query: str("Words to find") }, required: ["query"], summary: (o) => `${n(o.results)} pages` }),
+  readTool({ name: "notion_search", action: "notion.search", appId: "notion", label: "Searched Notion", description: "Search Notion pages and databases shared with Medha.", properties: { query: str("Words to find") }, required: ["query"], summary: (o) => `${n(o.results)} pages` }),
   readTool({ name: "github_issues_search", action: "github.issues.search", appId: "github", label: "Searched GitHub", description: "Search GitHub issues and PRs (GitHub search syntax, e.g. 'repo:org/app is:open label:bug').", properties: { query: str("Search query") }, required: ["query"], summary: (o) => `${o.total ?? 0} results` }),
+  readTool({
+    name: "github_pr_review_queue", action: "github.pulls.review_queue", appId: "github", label: "Listed GitHub pull requests",
+    description: "List open pull requests, including drafts and requested reviewers and teams, sorted by recent activity. Each page contains up to 30 pull requests.",
+    properties: { owner: str("Repository owner"), repo: str("Repository name"), page: { type: "integer", minimum: 1 } },
+    required: ["owner", "repo"], summary: (o) => `${n(o.pulls)} open pull requests on this page`,
+  }),
   appTool({ name: "github_issue_create", action: "github.issues.create", appId: "github", sideEffect: "write", label: (i: { repo: string; title: string }) => `Opened GitHub issue in ${i.repo}`, description: "Create a GitHub issue.", properties: { owner: str("Repo owner"), repo: str("Repo name"), title: str("Title"), body: str("Markdown body"), labels: { type: "array", items: { type: "string" } } }, required: ["owner", "repo", "title"], summary: (o) => `#${o.number ?? "?"}` }),
   readTool({ name: "jira_issues_search", action: "jira.issues.search", appId: "jira", label: "Searched Jira", description: "Search Jira issues with JQL.", properties: { jql: str("JQL, e.g. project = OPS AND status != Done") }, summary: (o) => `${n(o.issues)} issues` }),
   appTool({ name: "jira_issue_create", action: "jira.issues.create", appId: "jira", sideEffect: "write", label: (i: { project_key: string }) => `Created Jira issue in ${i.project_key}`, description: "Create a Jira issue.", properties: { project_key: str("Project key, e.g. OPS"), summary: str("Summary"), description: str("Description"), issue_type: str("Task, Bug, Story…") }, required: ["project_key", "summary"], summary: (o) => String(o.key ?? "created") }),

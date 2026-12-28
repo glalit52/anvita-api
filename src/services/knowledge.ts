@@ -1,6 +1,6 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { asc, and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { kbChunks, kbDocuments, knowledgeBases } from "../db/schema.js";
+import { kbChunks, kbDocuments, kbSources, knowledgeBases } from "../db/schema.js";
 import { newId } from "../lib/ids.js";
 import { enqueue } from "../jobs/queue.js";
 import { vectorSearch, vectorsReady } from "./embeddings.js";
@@ -28,15 +28,21 @@ export function chunkText(text: string, maxChars = 2400, overlap = 200): string[
   return chunks;
 }
 
-export async function ingestDocument(input: { workspaceId: string; kbId: string; title: string; content: string; mime?: string; url?: string | null; sourceId?: string | null }) {
+export async function ingestDocument(input: { workspaceId: string; kbId: string; title: string; content: string; mime?: string; url?: string | null; sourceId?: string | null; source?: { appId: string; label: string } }) {
   const parts = chunkText(input.content);
   const docId = newId("doc");
+  const needsEmbedding = parts.length > 0 && await vectorsReady();
   await db.transaction(async (tx) => {
-    await tx.insert(kbDocuments).values({ id: docId, kbId: input.kbId, workspaceId: input.workspaceId, title: input.title, mime: input.mime ?? "text/plain", url: input.url ?? null, sourceId: input.sourceId ?? null, bytes: Buffer.byteLength(input.content), chunks: parts.length });
+    let sourceId = input.sourceId ?? null;
+    if (input.source) {
+      sourceId = newId("kbs");
+      await tx.insert(kbSources).values({ id: sourceId, kbId: input.kbId, workspaceId: input.workspaceId, ...input.source, status: "synced", lastSyncAt: new Date() });
+    }
+    await tx.insert(kbDocuments).values({ id: docId, kbId: input.kbId, workspaceId: input.workspaceId, title: input.title, mime: input.mime ?? "text/plain", url: input.url ?? null, sourceId, bytes: Buffer.byteLength(input.content), chunks: parts.length });
     if (parts.length) await tx.insert(kbChunks).values(parts.map((content, seq) => ({ id: newId("chk"), documentId: docId, kbId: input.kbId, workspaceId: input.workspaceId, seq, content })));
     await tx.update(knowledgeBases).set({ updatedAt: new Date() }).where(eq(knowledgeBases.id, input.kbId));
+    if (needsEmbedding) await enqueue("kb.embed", { documentId: docId }, { maxAttempts: 5 }, tx);
   });
-  if (parts.length && (await vectorsReady())) await enqueue("kb.embed", { documentId: docId }, { maxAttempts: 5 });
   return { id: docId, chunks: parts.length };
 }
 
@@ -49,11 +55,11 @@ async function lexicalSearch(workspaceId: string, query: string, opts: { kbIds?:
   const conds = [eq(kbChunks.workspaceId, workspaceId), sql`${kbChunks.tsv} @@ to_tsquery('simple', ${tsq})`];
   if (opts.kbIds?.length) conds.push(inArray(kbChunks.kbId, opts.kbIds));
   const rows = await db
-    .select({ chunkId: kbChunks.id, documentId: kbChunks.documentId, kbId: kbChunks.kbId, title: kbDocuments.title, content: kbChunks.content, score: sql<number>`ts_rank_cd(${kbChunks.tsv}, to_tsquery('simple', ${tsq}))` })
+    .select({ chunkId: kbChunks.id, documentId: kbChunks.documentId, kbId: kbChunks.kbId, title: kbDocuments.title, content: kbChunks.content, score: sql<number>`ts_rank_cd(${kbChunks.tsv}, to_tsquery('simple', ${tsq}))`.as("score") })
     .from(kbChunks)
     .innerJoin(kbDocuments, eq(kbDocuments.id, kbChunks.documentId))
     .where(and(...conds))
-    .orderBy(sql`5 desc`)
+    .orderBy(sql`score desc`, asc(kbChunks.id))
     .limit(opts.limit);
   return rows.map((r) => ({ ...r, score: Number(r.score) }));
 }

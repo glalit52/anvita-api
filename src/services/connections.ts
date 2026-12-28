@@ -1,8 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { assertLimit } from "./plans.js";
-import { appById } from "../catalog/index.js";
+import { appById, SYSTEM_APPS } from "../catalog/index.js";
 import { connectorFor, parseCredentials, testConnection, type Credentials } from "../connectors/index.js";
-import { ConnectorError } from "../connectors/types.js";
+import { ApiDisabledError, ConnectorError } from "../connectors/types.js";
 import { db } from "../db/client.js";
 import { connections } from "../db/schema.js";
 import { encrypt } from "../lib/crypto.js";
@@ -53,24 +53,23 @@ export async function saveConnection(input: SaveInput) {
   // Re-connecting without credentials never downgrades a live connection to demo data.
   if (!input.credentials) {
     const [existing] = await db.select().from(connections).where(and(eq(connections.workspaceId, input.workspaceId), eq(connections.appId, input.appId)));
-    if (existing?.mode === "live") {
+    if (existing?.mode === "live" && existing.credentialsEnc) {
       const [row] = await db.update(connections).set({ scope: input.scope, sharedWith: input.sharedWith ?? existing.sharedWith }).where(eq(connections.id, existing.id)).returning();
       await publish({ workspaceId: input.workspaceId, type: "connection.updated", data: serializeConnection(row) });
       if (row.status === "healthy") await resumeRunsWaitingForApp(input.workspaceId, input.appId);
       return row;
     }
+    throw badRequest("Connect a provider account using OAuth or API credentials.");
   }
   let status: "healthy" | "error" = "healthy";
-  let detail: string | null = input.credentials ? null : "Demo data — add credentials to use your real account";
-  if (input.credentials) {
-    try {
-      detail = await testConnection(input.appId, { id: null, credentials: input.credentials });
-    } catch (e) {
-      const status401 = e instanceof ConnectorError && (e.status === 401 || e.status === 403);
-      if (status401) throw badRequest(`${appById[input.appId]?.name ?? input.appId} rejected these credentials: ${(e as Error).message}`);
-      status = "error";
-      detail = (e as Error).message.slice(0, 300);
-    }
+  let detail: string | null = null;
+  try {
+    detail = await testConnection(input.appId, { id: null, credentials: input.credentials });
+  } catch (e) {
+    const status401 = !(e instanceof ApiDisabledError) && e instanceof ConnectorError && (e.status === 401 || e.status === 403);
+    if (status401) throw badRequest(`${appById[input.appId]?.name ?? input.appId} rejected these credentials: ${(e as Error).message}`);
+    status = "error";
+    detail = (e as Error).message.slice(0, 600);
   }
   const values = {
     scope: input.scope,
@@ -79,10 +78,10 @@ export async function saveConnection(input: SaveInput) {
     status,
     statusDetail: detail,
     sharedWith: input.sharedWith ?? [],
-    mode: input.credentials ? ("live" as const) : ("demo" as const),
-    account: input.credentials ? accountLabel(input.appId, input.credentials) : null,
+    mode: "live" as const,
+    account: accountLabel(input.appId, input.credentials),
     externalId: input.credentials ? (input.appId === "slack" ? input.credentials.extra?.teamId : input.appId === "whatsapp" ? input.credentials.fields?.phone_number_id : undefined) ?? null : null,
-    credentialsEnc: input.credentials ? encrypt(JSON.stringify(input.credentials)) : null,
+    credentialsEnc: encrypt(JSON.stringify(input.credentials)),
   };
   const [row] = await db
     .insert(connections)
@@ -96,17 +95,19 @@ export async function saveConnection(input: SaveInput) {
 }
 
 export async function retestConnection(workspaceId: string, appId: string) {
+  if (SYSTEM_APPS.has(appId)) throw badRequest("Built-in apps do not use provider credentials to test.");
   const [row] = await db.select().from(connections).where(and(eq(connections.workspaceId, workspaceId), eq(connections.appId, appId)));
   if (!row) return null;
   const creds = parseCredentials(row.credentialsEnc);
-  if (!creds) return { row, ok: true, detail: "Using the demo connector (no credentials)" };
+
   let ok = true;
   let detail: string;
   try {
+    if (!creds) throw new Error("Reconnect with provider credentials.");
     detail = await testConnection(appId, { id: row.id, credentials: creds });
   } catch (e) {
     ok = false;
-    detail = (e as Error).message.slice(0, 300);
+    detail = (e as Error).message.slice(0, 600);
   }
   const [u] = await db.update(connections).set({ status: ok ? "healthy" : (row.status === "expired" ? "expired" : "error"), statusDetail: detail }).where(eq(connections.id, row.id)).returning();
   await publish({ workspaceId, type: "connection.updated", data: serializeConnection(u) });

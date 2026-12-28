@@ -1,5 +1,7 @@
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { db } from "../src/db/client.js";
+import { connections } from "../src/db/schema.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
 let ctx: Ctx;
@@ -24,6 +26,22 @@ beforeEach(() => {
 const json = { headers: { "content-type": "application/json" } };
 
 describe("API-key connectors", () => {
+  it("rejects provider retests for built-in apps before changing connection status", async () => {
+    const s = await signup(ctx.app);
+    const api = client(ctx.app, s);
+    const list = async () => (await api.get("/v1/connections")).body.data;
+    const before = await list();
+    for (const appId of ["web", "sandbox"]) {
+      const res = await api.post(`/v1/connections/${appId}/test`);
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toContain("Built-in apps");
+    }
+    expect(await list()).toEqual(before);
+    await db.insert(connections).values({ id: "legacy-" + s.workspaceId, workspaceId: s.workspaceId, appId: "gmail", connectedByName: "Owner" });
+    const external = await api.post("/v1/connections/gmail/test");
+    expect(external.body).toMatchObject({ ok: false, detail: "Reconnect with provider credentials.", connection: { status: "error" } });
+  });
+
   it("verifies credentials, stores them encrypted and reports the account", async () => {
     mock.get("https://kesar.myshopify.com").intercept({ path: "/admin/api/2025-10/shop.json", method: "GET", headers: { "x-shopify-access-token": "shpat_good" } }).reply(200, { shop: { name: "Kesar Foods" } }, json);
     const s = await signup(ctx.app);
@@ -48,7 +66,7 @@ describe("API-key connectors", () => {
     expect((await api.post("/v1/connections", { appId: "gmail", credentials: { token: "x" } })).body.error.message).toContain("OAuth");
   });
 
-  it("runs agent tools against the live API and falls back to demo data without credentials", async () => {
+  it("runs agent tools against the live API and pauses a separate workspace until it connects", async () => {
     mock.get("https://kesar.myshopify.com").intercept({ path: "/admin/api/2025-10/shop.json", method: "GET" }).reply(200, { shop: { name: "Kesar" } }, json);
     mock
       .get("https://kesar.myshopify.com")
@@ -68,14 +86,12 @@ describe("API-key connectors", () => {
     const run = (await api.get(`/v1/runs/${t.body.run.id}`)).body;
     expect(run.status).toBe("succeeded");
 
-    // Another workspace without credentials gets labelled demo data.
     const s2 = await signup(ctx.app);
     const api2 = client(ctx.app, s2);
-    await api2.post("/v1/connections", { appId: "shopify" });
+    expect((await api2.post("/v1/connections", { appId: "shopify" })).status).toBe(400);
     const t2 = await api2.post("/v1/threads", { text: "How did our Shopify orders do this week?" });
     await ctx.runner.drain();
-    const th2 = (await api2.get(`/v1/threads/${t2.body.id}`)).body;
-    expect(th2.messages[1].blocks.find((b: any) => b.type === "steps").steps.find((x: any) => x.appId === "shopify").detail).toContain("demo data");
+    expect((await api2.get(`/v1/runs/${t2.body.run.id}`)).body.status).toBe("waiting_auth");
   });
 });
 
@@ -85,7 +101,9 @@ describe("OAuth connectors", () => {
     const s = await signup(ctx.app);
     const res = await client(ctx.app, s).post("/v1/connections/hubspot/authorize", {});
     expect(res.status).toBe(400);
-    expect(res.body.error.message).toContain("HUBSPOT_CLIENT_ID");
+    // Users get a plain explanation; server setting names stay in the server logs.
+    expect(res.body.error.message).toContain("HubSpot sign-in setup is incomplete");
+    expect(res.body.error.message).not.toContain("HUBSPOT_CLIENT_ID");
   });
 
   it("completes the code flow, refreshes expiring tokens and sends Gmail through an approval", async () => {

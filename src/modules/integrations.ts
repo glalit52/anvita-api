@@ -41,8 +41,8 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
           const c = connectorFor(x.id);
           return {
             ...x,
-            connection: byApp.get(x.id)?.status ?? null,
-            mode: byApp.get(x.id)?.mode ?? null,
+            connection: byApp.get(x.id)?.mode === "demo" && !SYSTEM_APPS.has(x.id) ? "error" : byApp.get(x.id)?.status ?? null,
+            mode: SYSTEM_APPS.has(x.id) ? "live" : byApp.get(x.id)?.mode ?? null,
             auth: {
               oauth: !!c?.oauth,
               oauthConfigured: oauthConfigured(x.id),
@@ -63,7 +63,7 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
 
   /**
    * Connect (or reconnect) an app with API-key style credentials (validated against the app's
-   * spec and tested live), or without credentials to use the demo driver. OAuth apps use
+   * spec and tested live). OAuth apps use
    * `POST /connections/:appId/authorize` instead. Runs waiting on the app resume automatically.
    */
   app.post("/connections", { preHandler: app.authorize("connections:write"), schema: { tags, body: z.object({ appId: z.string(), scope: scope.default("workspace"), credentials, sharedWith: z.array(z.string()).max(50).optional() }) } }, async (req, reply) => {
@@ -77,13 +77,13 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
   /** Start OAuth: returns the provider URL to send the browser to. */
   app.post(
     "/connections/:appId/authorize",
-    { preHandler: app.authorize("connections:write"), schema: { tags, params: z.object({ appId: z.string() }), body: z.object({ scope: scope.default("workspace"), returnTo: z.string().max(500).default("/integrations"), extra: z.record(z.string(), z.string().max(300)).default({}) }) } },
+    { preHandler: app.authorize("connections:write"), schema: { tags, params: z.object({ appId: z.string() }), body: z.object({ scope: scope.default("workspace"), sharedWith: z.array(z.string()).max(50).optional(), returnTo: z.string().max(500).default("/integrations"), extra: z.record(z.string(), z.string().max(300)).default({}) }) } },
     async (req) => {
       const a = auth(req);
       if (!a.userId) throw badRequest("Connect apps from a signed-in session");
       const returnTo = req.body.returnTo.startsWith("/") && !req.body.returnTo.startsWith("//") ? req.body.returnTo : "/integrations";
       try {
-        return { url: await authorizeUrl({ workspaceId: a.workspaceId, userId: a.userId, userName: a.userName, appId: req.params.appId, scope: req.body.scope, returnTo, extra: req.body.extra }) };
+        return { url: await authorizeUrl({ workspaceId: a.workspaceId, userId: a.userId, userName: a.userName, appId: req.params.appId, scope: req.body.scope, sharedWith: req.body.scope === "shared" ? req.body.sharedWith : undefined, returnTo, extra: req.body.extra }) };
       } catch (e) {
         if (e instanceof ConnectorError) throw badRequest(e.message);
         throw e;
@@ -104,7 +104,14 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
       // The user may have left the workspace while on the provider's consent screen.
       const [m] = await db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.workspaceId, state.workspaceId), eq(memberships.userId, state.userId), eq(memberships.status, "active")));
       if (!m || !can(m.role, "connections:write")) throw new ConnectorError("You no longer have permission to connect apps in this workspace");
-      await saveConnection({ workspaceId: state.workspaceId, appId: state.appId, scope: state.scope, userId: state.userId, userName: state.userName, credentials: creds, ip: req.ip });
+      const connection = await saveConnection({ workspaceId: state.workspaceId, appId: state.appId, scope: state.scope, sharedWith: state.sharedWith, userId: state.userId, userName: state.userName, credentials: creds, ip: req.ip });
+      if (connection.status !== "healthy") {
+        // Signed in, but the app can't be used yet (e.g. the Google API is switched off). The
+        // connection is kept so it can be re-tested after the fix without signing in again.
+        const detail = connection.statusDetail ?? "Connection verification failed. Reconnect to resume the run.";
+        const help = /https:\/\/\S+/.exec(detail)?.[0];
+        return back(state.returnTo, { connect_error: detail.slice(0, 600), app: state.appId, ...(help ? { connect_help: help } : {}) });
+      }
       return back(state.returnTo, { connected: state.appId });
     } catch (e) {
       req.log.warn({ err: e }, "oauth callback failed");

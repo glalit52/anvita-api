@@ -4,7 +4,7 @@ import { threads } from "../src/db/schema.js";
 import { applyRetention } from "../src/services/retention.js";
 import { ipAllowed, redactText, totpCode, verifyTotp } from "../src/services/security.js";
 import { eq } from "drizzle-orm";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
@@ -35,7 +35,7 @@ describe("two-step verification and sessions", () => {
     expect((await api.patch("/v1/workspace/settings", { "security.mfa": true })).status).toBe(400);
 
     const setup = (await api.post("/v1/me/mfa/setup")).body;
-    expect(setup.otpauthUrl).toMatch(/^otpauth:\/\/totp\/Anvita/);
+    expect(setup.otpauthUrl).toMatch(/^otpauth:\/\/totp\/Medha/);
     expect((await api.post("/v1/me/mfa/enable", { code: "000000" })).status).toBe(400);
     const enabled = (await api.post("/v1/me/mfa/enable", { code: totpCode(setup.secret) })).body;
     expect(enabled.recoveryCodes).toHaveLength(8);
@@ -115,7 +115,10 @@ describe("workspace policies", () => {
     await api.patch("/v1/workspace/settings", { "security.domainCapture": true });
     const res = await ctx.app.inject({ method: "POST", url: "/v1/auth/signup", remoteAddress: "10.9.8.7", payload: { name: "New Hire", email: `hire@${domain}`, password: "correct-horse-battery", workspaceName: "Should not be created" } });
     expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ workspaceId: owner.workspaceId, joinedExisting: true });
+    // Nobody joins a workspace by domain until they prove they own the address.
+    expect(res.json()).toMatchObject({ verificationRequired: true });
+    expect((await api.get("/v1/members")).body.data.find((m: any) => m.email === `hire@${domain}`)).toBeUndefined();
+    expect(await verifyEmail(ctx.app, `hire@${domain}`, "10.9.8.7")).toMatchObject({ workspaceId: owner.workspaceId, redirect: "/home" });
     const members = (await api.get("/v1/members")).body.data;
     expect(members.find((m: any) => m.email === `hire@${domain}`)).toMatchObject({ role: "member", status: "active" });
   });

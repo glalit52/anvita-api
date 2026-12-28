@@ -1,7 +1,6 @@
 # Local stack: Postgres + API + background worker.
 #   cp .env.example .env   # set JWT_SECRET / ENCRYPTION_KEY (and ANTHROPIC_API_KEY for real models)
 #   docker compose up --build
-#   docker compose exec api node dist/db/seed.js   # optional demo data
 services:
   postgres:
     image: pgvector/pgvector:pg16

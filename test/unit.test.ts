@@ -76,3 +76,17 @@ describe("chunking", () => {
     expect(chunkText("x".repeat(5000), 1000, 100).length).toBeGreaterThanOrEqual(5);
   });
 });
+
+describe("google api disabled", () => {
+  it("turns Google's SERVICE_DISABLED answer into a setup step and leaves other 403s alone", async () => {
+    const { googleApiDisabled } = await import("../src/connectors/http.js");
+    const url = "https://console.developers.google.com/apis/api/gmail.googleapis.com/overview?project=969458236719";
+    const message = `Gmail API has not been used in project 969458236719 before or it is disabled. Enable it by visiting ${url} then retry.`;
+    const body = { error: { code: 403, message, details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "SERVICE_DISABLED", metadata: { service: "gmail.googleapis.com", consumer: "projects/969458236719", activationUrl: url } }] } };
+    const e = googleApiDisabled(body, message);
+    expect(e).toMatchObject({ status: 403, service: "gmail.googleapis.com", project: "969458236719", activationUrl: url });
+    expect(e?.message).toMatch(/Gmail API is turned off in Google Cloud project 969458236719/);
+    expect(googleApiDisabled({}, `gmail API error 403: ${message}`)?.activationUrl).toBe(url);
+    expect(googleApiDisabled({ error: { message: "Insufficient Permission" } }, "Insufficient Permission")).toBeNull();
+  });
+});

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
@@ -64,7 +64,11 @@ describe("members, invites and RBAC", () => {
 
     const join = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", payload: { token, password: "neha-password-123" } });
     expect(join.statusCode).toBe(200);
-    const member = client(ctx.app, { token: join.json().accessToken });
+    // Invite links can be forwarded, so the address is confirmed by email before the account works.
+    expect(join.json()).toMatchObject({ verificationRequired: true });
+    expect(join.json().accessToken).toBeUndefined();
+    const verified = await verifyEmail(ctx.app, "neha@acme.in");
+    const member = client(ctx.app, { token: verified.accessToken });
 
     expect((await member.get("/v1/threads")).status).toBe(200);
     expect((await member.post("/v1/policies", { name: "x", appliesTo: "*", effect: "deny" })).status).toBe(403);

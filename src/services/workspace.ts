@@ -25,7 +25,7 @@ export async function createWorkspace(tx: Tx, input: { name: string; owner: { us
   await tx.insert(workspaces).values({ id, name: input.name, slug: `${slugify(input.name)}-${randomString(4)}`, domains, renewsAt: new Date(Date.now() + 30 * 86400_000) });
   await tx.insert(memberships).values({ id: newId("mem"), workspaceId: id, userId: input.owner.userId, email: input.owner.email, name: input.owner.name, role: "owner", status: "active", lastActiveAt: new Date() });
   await tx.insert(policies).values(DEFAULT_POLICIES.map((p) => ({ ...p, id: newId("pol"), workspaceId: id })));
-  await tx.insert(connections).values(["web", "sandbox"].map((appId) => ({ id: newId("con"), workspaceId: id, appId, scope: "workspace" as const, connectedByName: "System" })));
+  await tx.insert(connections).values(["web", "sandbox"].map((appId) => ({ id: newId("con"), workspaceId: id, appId, scope: "workspace" as const, mode: "live" as const, connectedByName: "System" })));
   await startTrial(id, tx);
   await grant(id, config.DEFAULT_PLAN_CREDITS, "plan_grant", { plan: "business", trial: true }, tx);
   await audit({ workspaceId: id, actor: input.owner.name, actorId: input.owner.userId, action: "workspace.created", target: input.name }, tx);

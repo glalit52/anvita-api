@@ -1,5 +1,8 @@
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { db } from "../src/db/client.js";
+import { messageReceipts } from "../src/db/schema.js";
 import { hmacSha256 } from "../src/lib/crypto.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
@@ -91,6 +94,13 @@ describe("WhatsApp", () => {
     };
     expect((await inbound("wamid.forged", "hi", "wrong")).statusCode).toBe(401);
 
+    for (const status of ["delivered", "sent", "delivered"]) {
+      const raw = JSON.stringify({ entry: [{ changes: [{ field: "messages", value: { metadata: { phone_number_id: "555" }, statuses: [{ id: "wamid.test", status }] } }] }] });
+      const receipt = await ctx.app.inject({ method: "POST", url: "/v1/hooks/whatsapp", payload: raw, headers: { "content-type": "application/json", "x-hub-signature-256": `sha256=${hmacSha256("meta-secret", raw)}` } });
+      expect(receipt.statusCode).toBe(200);
+    }
+    const receipts = await db.select().from(messageReceipts).where(eq(messageReceipts.workspaceId, s.workspaceId));
+    expect(receipts).toMatchObject([{ providerId: "wamid.test", status: "delivered" }]);
     await inbound("wamid.1", "Hello, where is my order?");
     await ctx.runner.drain();
     const thread = (await api.get("/v1/threads")).body.data[0];

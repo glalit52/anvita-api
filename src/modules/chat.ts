@@ -5,15 +5,20 @@ import { config } from "../config.js";
 import type { ChatBlock } from "../contracts/web.js";
 import { db } from "../db/client.js";
 import { isTextMime } from "../services/artifacts.js";
-import { initialWorkflowState, workflowTrace } from "../workflow/engine.js";
-import { artifacts, messages, runs, runSteps, threads, workers } from "../db/schema.js";
-import { assertFound, badRequest } from "../lib/errors.js";
+import { audit } from "../services/audit.js";
+import { initialWorkflowState, workflowTrace, type WorkflowState } from "../workflow/engine.js";
+import { rolloutGraph } from "../services/workers.js";
+import { notify } from "../services/notifications.js";
+import { approvals, messageReceipts, memberships, artifacts, messages, runs, runSteps, threads, workers } from "../db/schema.js";
+import { assertFound, badRequest, conflict } from "../lib/errors.js";
 import { CLIENT_ID_RE, newId } from "../lib/ids.js";
 import { enqueue } from "../jobs/queue.js";
 import { auth, type AuthContext } from "../plugins/auth.js";
 import { assertCredits } from "../services/credits.js";
 import { fetchEventsAfter, latestEventId, onWorkspaceEvent, publish } from "../services/events.js";
-import { serializeMessage, serializeRun, serializeThread } from "../services/serializers.js";
+import { serializeApproval, serializeMessage, serializeRun, serializeThread } from "../services/serializers.js";
+import { clearFeedback, feedbackForThread, feedbackSummary, setFeedback } from "../services/feedback.js";
+import { FEEDBACK_REASONS } from "../db/schema.js";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { MessageParam } from "../runtime/model.js";
 
@@ -74,13 +79,14 @@ export async function startAgentRun(a: AuthContext, threadId: string, body: { te
   const transcript = await buildTranscript(thread.id, body.text, attachments, a.workspaceId);
 
   // A Worker with a workflow graph executes it step by step; otherwise the agent answers.
-  const [graphWorker] = opts.workerId ? await db.select().from(workers).where(and(eq(workers.id, opts.workerId), eq(workers.engine, "graph"))) : [];
+  const [candidate] = opts.workerId ? await db.select().from(workers).where(and(eq(workers.id, opts.workerId), eq(workers.workspaceId, a.workspaceId), eq(workers.engine, "graph"))) : [];
+  const graphWorker = candidate && await rolloutGraph(candidate);
   const initialState = graphWorker?.nodes.length ? (initialWorkflowState({ nodes: graphWorker.nodes, edges: graphWorker.edges }) as unknown as Record<string, unknown>) : { transcript, turns: 0, sources: [], toolSteps: 0 };
 
   const runId = newId("run");
   const now = Date.now();
   const userMsg = { id: newId("msg"), workspaceId: a.workspaceId, threadId: thread.id, role: "user" as const, author: a.userName, authorId: a.userId, runId, createdAt: new Date(now), blocks: [{ type: "text", text: body.text }, ...files.map((f) => ({ type: "artifact", artifact: { id: f.id, kind: f.kind, title: f.title, subtitle: f.subtitle ?? undefined, size: `${Math.max(1, Math.round(f.sizeBytes / 1024))} KB` } }))] };
-  const asstMsg = { id: newId("msg"), workspaceId: a.workspaceId, threadId: thread.id, role: "assistant" as const, author: opts.workerId ? ((await db.select({ name: workers.name }).from(workers).where(eq(workers.id, opts.workerId)))[0]?.name ?? "Anvita") : "Anvita", runId, streaming: true, createdAt: new Date(now + 1), blocks: [] };
+  const asstMsg = { id: newId("msg"), workspaceId: a.workspaceId, threadId: thread.id, role: "assistant" as const, author: opts.workerId ? ((await db.select({ name: workers.name }).from(workers).where(eq(workers.id, opts.workerId)))[0]?.name ?? "Medha") : "Medha", runId, streaming: true, createdAt: new Date(now + 1), blocks: [] };
 
   const result = await db.transaction(async (tx) => {
     const [um] = await tx.insert(messages).values(userMsg).returning();
@@ -102,6 +108,47 @@ export async function startAgentRun(a: AuthContext, threadId: string, body: { te
 export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
   const tags = ["chat"];
   const idParam = z.object({ id: z.string() });
+
+  app.get("/jobs", { preHandler: app.authorize("workspace:read"), schema: { tags } }, async req => {
+    const { workspaceId } = auth(req);
+    const data = await db.select({ id: threads.id, title: threads.title, status: threads.status, dueAt: threads.jobDueAt,
+      completedAt: threads.jobCompletedAt, memberId: threads.jobOwner, owner: memberships.name })
+      .from(threads).leftJoin(memberships, and(eq(threads.jobOwner, memberships.id), eq(memberships.workspaceId, workspaceId)))
+      .where(and(eq(threads.workspaceId, workspaceId), sql`${threads.jobOwner} is not null`))
+      .orderBy(asc(threads.jobCompletedAt), asc(threads.jobDueAt), desc(threads.updatedAt));
+    const files = await db.select({ id: artifacts.id, title: artifacts.title, kind: artifacts.kind, threadId: artifacts.threadId, createdAt: artifacts.createdAt })
+      .from(artifacts).innerJoin(threads, eq(threads.id, artifacts.threadId))
+      .where(and(eq(artifacts.workspaceId, workspaceId), eq(threads.workspaceId, workspaceId), sql`${threads.jobOwner} is not null`))
+      .orderBy(desc(artifacts.createdAt));
+    const byThread = new Map<string, typeof files>();
+    for (const file of files) {
+      if (!file.threadId) continue;
+      const list = byThread.get(file.threadId) ?? [];
+      list.push(file);
+      byThread.set(file.threadId, list);
+    }
+    return { data: data.map(job => ({ ...job, files: byThread.get(job.id) ?? [] })) };
+  });
+
+  app.put("/threads/:id/job", {
+    preHandler: app.authorize("chat:write"),
+    schema: { tags, params: idParam, body: z.object({ memberId: z.string(), dueAt: z.string().datetime().nullable(), completed: z.boolean() }) },
+  }, async req => {
+    const a = auth(req);
+    return db.transaction(async tx => {
+      const [owner] = await tx.select().from(memberships).where(and(eq(memberships.workspaceId, a.workspaceId), eq(memberships.status, "active"), eq(memberships.id, req.body.memberId)));
+      if (!owner?.userId || owner.role === "viewer") throw badRequest("Choose an active team member with chat access");
+      const current = assertFound((await tx.select().from(threads).where(and(eq(threads.workspaceId, a.workspaceId), eq(threads.id, req.params.id))).for("update"))[0], "Conversation");
+      const reassigned = current.jobOwner !== owner.id;
+      const due = req.body.dueAt ? new Date(req.body.dueAt) : null;
+      const reset = reassigned || current.jobDueAt?.getTime() !== due?.getTime() || current.jobCompletedAt;
+      await tx.update(threads).set({ jobOwner: owner.id, jobDueAt: due, jobCompletedAt: req.body.completed ? current.jobCompletedAt ?? new Date() : null,
+        jobRemindedAt: reset ? null : current.jobRemindedAt, updatedAt: new Date() }).where(eq(threads.id, current.id));
+      if (reassigned && !req.body.completed) await notify({ workspaceId: a.workspaceId, userIds: [owner.userId], appId: "anvita", title: "Job assigned to you", meta: current.title, href: "/chat/" + current.id }, tx);
+      await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: req.body.completed ? "job.completed" : "job.updated", target: current.id, payload: req.body }, tx);
+      return { id: current.id };
+    });
+  });
 
   app.get("/threads", { preHandler: app.authorize("workspace:read"), schema: { tags, querystring: z.object({ q: z.string().optional(), limit: z.coerce.number().int().min(1).max(100).default(50), before: z.string().datetime().optional() }) } }, async (req) => {
     const a = auth(req);
@@ -127,7 +174,7 @@ export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
     const t = assertFound((await db.select().from(threads).where(and(eq(threads.id, req.params.id), eq(threads.workspaceId, a.workspaceId))))[0], "Thread");
     const msgs = await db.select().from(messages).where(eq(messages.threadId, t.id)).orderBy(asc(messages.createdAt));
     if (t.unread) await db.update(threads).set({ unread: false }).where(eq(threads.id, t.id));
-    return serializeThread(t, msgs);
+    return serializeThread(t, msgs, a.userId ? await feedbackForThread(a.workspaceId, a.userId, t.id) : undefined);
   });
 
   app.patch("/threads/:id", { preHandler: app.authorize("chat:write"), schema: { tags, params: idParam, body: z.object({ title: z.string().trim().min(1).max(200).optional(), pinned: z.boolean().optional(), unread: z.boolean().optional() }) } }, async (req) => {
@@ -149,6 +196,36 @@ export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.post("/threads/:id/messages", { preHandler: app.authorize("chat:write"), schema: { tags, params: idParam, body: z.object({ text: z.string().trim().min(1).max(50_000), attachments: z.array(z.string()).max(10).optional(), web: z.boolean().optional() }) } }, async (req, reply) => {
     return reply.status(202).send(await startAgentRun(auth(req), req.params.id, req.body));
+  });
+
+  /** Rate an answer (thumbs up/down). Rating again replaces the person's earlier rating. */
+  app.put("/messages/:id/feedback", {
+    preHandler: app.authorize("chat:write"),
+    schema: {
+      tags,
+      params: idParam,
+      body: z.object({
+        rating: z.enum(["up", "down"]),
+        reason: z.enum(FEEDBACK_REASONS).nullish(),
+        comment: z.string().trim().max(1000).nullish(),
+      }),
+    },
+  }, async (req) => {
+    const a = auth(req);
+    if (!a.userId) throw badRequest("Sign in to rate answers");
+    return setFeedback(a.workspaceId, a.userId, req.params.id, req.body);
+  });
+
+  app.delete("/messages/:id/feedback", { preHandler: app.authorize("chat:write"), schema: { tags, params: idParam } }, async (req, reply) => {
+    const a = auth(req);
+    if (!a.userId) throw badRequest("Sign in to rate answers");
+    await clearFeedback(a.workspaceId, a.userId, req.params.id);
+    return reply.status(204).send();
+  });
+
+  /** How people rated Medha's answers over the last N days (counts only, never who rated what). */
+  app.get("/analytics/feedback", { preHandler: app.authorize("workspace:read"), schema: { tags: ["analytics"], querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }) } }, async (req) => {
+    return feedbackSummary(auth(req).workspaceId, req.query.days);
   });
 
   /** Mark an offered "Save as AI Worker" card as saved/dismissed. */
@@ -175,12 +252,54 @@ export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
     return { data: rows.map(serializeRun), nextBefore: rows.length === q.limit ? rows[rows.length - 1].createdAt.toISOString() : null };
   });
 
+  function recoverySteps(run: typeof runs.$inferSelect) {
+    if (run.status !== "failed" || run.parentRunId || run.threadId || !run.workerId) return [];
+    const state = run.state as unknown as WorkflowState;
+    if (state.engine !== "graph") return [];
+    const failed = state.graph.nodes.filter(node => state.nodes[node.id]?.status === "failed");
+    // A failed write can already have reached its destination. Never replay it blindly.
+    return failed.every(node => node.kind === "tool" && state.nodes[node.id].readOnly)
+      ? failed.map(node => node.id) : [];
+  }
+
+  app.post("/runs/:id/retry", { preHandler: app.authorize("workers:write"), schema: { tags: ["runs"], params: idParam } }, async (req) => {
+    const a = auth(req);
+    return db.transaction(async tx => {
+      const run = assertFound((await tx.select().from(runs).where(and(eq(runs.workspaceId, a.workspaceId), eq(runs.id, req.params.id))).for("update"))[0], "Run");
+      const failed = recoverySteps(run);
+      if (!failed.length) throw conflict("This run cannot be retried safely. Review the destination before starting another run.");
+      const [worker] = await tx.select().from(workers).where(and(eq(workers.workspaceId, a.workspaceId), eq(workers.id, run.workerId!)));
+      if (!worker || worker.status === "paused" || (worker.status === "draft" && run.kind !== "test")) throw conflict("Worker is unavailable or paused");
+      await assertCredits(a.workspaceId, 50);
+      const state = run.state as unknown as WorkflowState;
+      for (const id of failed) delete state.nodes[id];
+      const [updated] = await tx.update(runs).set({ state: run.state, status: "queued", error: null, endedAt: null }).where(eq(runs.id, run.id)).returning();
+      await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "run.retried", target: run.id, payload: { failed, error: run.error } }, tx);
+      await publish({ workspaceId: a.workspaceId, runId: run.id, type: "run.updated", data: serializeRun(updated) }, tx);
+      await enqueue("run.advance", { runId: run.id }, { maxAttempts: 3 }, tx);
+      return serializeRun(updated);
+    });
+  });
+
   app.get("/runs/:id", { preHandler: app.authorize("workspace:read"), schema: { tags: ["runs"], params: idParam } }, async (req) => {
     const a = auth(req);
     const r = assertFound((await db.select().from(runs).where(and(eq(runs.id, req.params.id), eq(runs.workspaceId, a.workspaceId))))[0], "Run");
     const steps = await db.select().from(runSteps).where(eq(runSteps.runId, r.id)).orderBy(asc(runSteps.startedAt));
     const trace = workflowTrace(r);
-    return { ...serializeRun(r), blocks: (r.state as { blocks?: unknown[] }).blocks ?? null, output: (r.state as { output?: unknown }).output ?? null, trace, stepLog: steps.map((s) => ({ id: s.id, kind: s.kind, name: s.name, label: s.label, appId: s.appId, status: s.status, model: s.model, tokens: s.tokens, credits: s.credits, startedAt: s.startedAt?.toISOString(), endedAt: s.endedAt?.toISOString() })) };
+    const receipts = steps.flatMap(step => {
+      if (step.status !== "done" || !step.output || typeof step.output !== "object") return [];
+      const result = step.output as Record<string, unknown>;
+      if (!["gmail.send", "outlook.send", "whatsapp.send", "whatsapp.send_template", "slack.post_message", "teams.post_message", "zendesk.tickets.create", "stripe.refunds.create", "razorpay.refunds.create"].includes(step.name)) return [];
+      const ids = [result.id, result.ts, result.ticket_id, result.refund_id, ...(Array.isArray(result.ids) ? result.ids : [])]
+        .filter(value => typeof value === "string" || typeof value === "number").map(String);
+      return [{ action: step.name, ids, time: step.endedAt?.toISOString() }];
+    });
+    const whatsappIds = receipts.filter(item => item.action.startsWith("whatsapp.")).flatMap(item => item.ids);
+    const statuses = whatsappIds.length ? await db.select().from(messageReceipts)
+      .where(and(eq(messageReceipts.workspaceId, a.workspaceId), inArray(messageReceipts.providerId, whatsappIds))) : [];
+    const byId = new Map(statuses.map(item => [item.providerId, item.status]));
+    const responses = receipts.map(item => ({ ...item, statuses: item.action.startsWith("whatsapp.") ? item.ids.map(id => byId.get(id) ?? "pending") : [] }));
+    return { ...serializeRun(r), receipts: responses, retrySteps: recoverySteps(r), blocks: (r.state as { blocks?: unknown[] }).blocks ?? null, output: (r.state as { output?: unknown }).output ?? null, trace, stepLog: steps.map((s) => ({ id: s.id, kind: s.kind, name: s.name, label: s.label, appId: s.appId, status: s.status, model: s.model, tokens: s.tokens, credits: s.credits, startedAt: s.startedAt?.toISOString(), endedAt: s.endedAt?.toISOString() })) };
   });
 
   app.get("/runs/:id/trace", { preHandler: app.authorize("workspace:read"), schema: { tags: ["runs"], params: idParam } }, async (req) => {
@@ -191,12 +310,46 @@ export const chatRoutes: FastifyPluginAsyncZod = async (app) => {
     return { runId: r.id, status: r.status, error: r.error, ...trace };
   });
 
+  app.post("/runs/:id/pause", {
+    preHandler: app.authorize("chat:write"),
+    schema: { tags: ["runs"], params: idParam, body: z.object({ paused: z.boolean() }) },
+  }, async req => {
+    const a = auth(req);
+    const paused = req.body.paused;
+    if (!a.userId) throw badRequest("Sign in to control a conversation");
+    return db.transaction(async tx => {
+      const [run] = await tx.update(runs).set({ pausedByUser: paused })
+        .where(and(eq(runs.workspaceId, a.workspaceId), eq(runs.id, req.params.id), eq(runs.createdBy, a.userId!),
+          eq(runs.kind, "agent"), sql`${runs.workerId} is null`, eq(runs.pausedByUser, !paused),
+          inArray(runs.status, ["queued", "running", "waiting", "waiting_auth", "waiting_approval"]))).returning();
+      if (!run) throw conflict("This chat run is no longer available for that action");
+      if (!paused) await enqueue("run.advance", { runId: run.id }, { maxAttempts: 3 }, tx);
+      await publish({ workspaceId: a.workspaceId, runId: run.id, threadId: run.threadId, type: "run.updated", data: serializeRun(run) }, tx);
+      await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: paused ? "run.paused" : "run.resumed", target: run.id }, tx);
+      return serializeRun(run);
+    });
+  });
+
   app.post("/runs/:id/cancel", { preHandler: app.authorize("chat:write"), schema: { tags: ["runs"], params: idParam } }, async (req) => {
     const a = auth(req);
     const [r] = await db.update(runs).set({ status: "cancelled", endedAt: new Date() }).where(and(eq(runs.id, req.params.id), eq(runs.workspaceId, a.workspaceId), inArray(runs.status, ["queued", "running", "waiting", "waiting_approval", "waiting_auth"]))).returning();
     if (!r) throw badRequest("Run is not active");
-    // Workers called by this run stop too.
-    await db.update(runs).set({ status: "cancelled", endedAt: new Date() }).where(and(eq(runs.parentRunId, r.id), inArray(runs.status, ["queued", "running", "waiting", "waiting_approval", "waiting_auth"])));
+    const cancelled = [r.id];
+    let parents = [r.id];
+    while (parents.length) {
+      const children = await db.update(runs).set({ status: "cancelled", endedAt: new Date() })
+        .where(and(eq(runs.workspaceId, a.workspaceId), inArray(runs.parentRunId, parents),
+          inArray(runs.status, ["queued", "running", "waiting", "waiting_approval", "waiting_auth"]))).returning({ id: runs.id });
+      parents = children.map(child => child.id);
+      cancelled.push(...parents);
+    }
+    const expired = await db.update(approvals).set({ status: "expired", decisionNote: "Run stopped", decidedAt: new Date() })
+      .where(and(eq(approvals.workspaceId, a.workspaceId), inArray(approvals.runId, cancelled), eq(approvals.status, "pending"))).returning();
+    for (const item of expired) {
+      await publish({ workspaceId: a.workspaceId, threadId: item.threadId, runId: item.runId, type: "approval.updated", data: serializeApproval(item) });
+      if (item.alerts.some(alert => alert.kind === "slack")) await enqueue("approval.alerts.update", { approvalId: item.id });
+    }
+    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "run.cancelled", target: r.id });
     if (r.threadId) {
       const [t] = await db.update(threads).set({ status: "done" }).where(eq(threads.id, r.threadId)).returning();
       if (r.assistantMessageId) {

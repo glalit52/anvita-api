@@ -1,5 +1,5 @@
 import type { AppDef, Template } from "../contracts/web.js";
-import { apps as appList } from "../db/seed-data/apps.js";
+import { apps as appList } from "./apps.js";
 import { WORKFLOW_TEMPLATES } from "../workflow/templates.js";
 
 /** The integration catalog and Worker templates are product data shared by every workspace. */

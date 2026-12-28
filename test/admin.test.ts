@@ -4,7 +4,7 @@ import { db } from "../src/db/client.js";
 import { workspaces } from "../src/db/schema.js";
 import { purgeDeletedWorkspaces } from "../src/services/platform.js";
 import { totpCode } from "../src/services/security.js";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 let admin: ReturnType<typeof client>;
@@ -13,7 +13,8 @@ beforeAll(async () => {
   ctx = await setup();
   // The bootstrap super admin signs up, then enrols in 2-step verification (required for staff).
   const res = await ctx.app.inject({ method: "POST", url: "/v1/auth/signup", remoteAddress: "10.200.1.1", payload: { name: "Root Operator", email: "root@anvita-ops.test", password: "correct-horse-battery", workspaceName: "Anvita Ops" } });
-  const token = res.json().accessToken;
+  expect(res.json()).toMatchObject({ verificationRequired: true });
+  const token = (await verifyEmail(ctx.app, "root@anvita-ops.test", "10.200.1.1")).accessToken;
   const api = client(ctx.app, { token });
   expect((await api.get("/v1/admin/overview")).body.error.code).toBe("mfa_required");
   const set = (await api.post("/v1/me/mfa/setup")).body;

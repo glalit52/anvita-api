@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,6 +11,46 @@ beforeAll(async () => (ctx = await setup()));
 afterAll(async () => ctx.app.close());
 
 describe("workers", () => {
+  it("tracks jobs, deduplicates deadline alerts and rejects foreign owners", async () => {
+    const api = client(ctx.app, await signup(ctx.app));
+    const other = client(ctx.app, await signup(ctx.app));
+    const thread = (await api.post("/v1/threads", { title: "Weekly dispatch" })).body;
+    const memberId = (await api.get("/v1/members")).body.data[0].id;
+    const foreignId = (await other.get("/v1/members")).body.data[0].id;
+    const job = { memberId, dueAt: new Date(Date.now() - 60000).toISOString(), completed: false };
+    const path = `/v1/threads/${thread.id}/job`;
+    expect((await api.put(path, { ...job, memberId: foreignId })).status).toBe(400);
+    expect((await api.put(path, job)).status).toBe(200);
+    expect((await other.get("/v1/jobs")).body.data).toHaveLength(0);
+    await schedulerTick(ctx.app.log);
+    await schedulerTick(ctx.app.log);
+    const alerts = (await api.get("/v1/notifications")).body.data;
+    expect(alerts.filter((n: { title: string }) => n.title === "Job overdue")).toHaveLength(1);
+    await api.put(path, { ...job, completed: true });
+    expect((await api.get("/v1/jobs")).body.data[0].completedAt).toBeTruthy();
+    const draft = await api.post("/v1/workers", { from: "thread", threadId: thread.id, scheduleLabel: "Every Tuesday 02:15 IST" });
+    expect(draft.body).toMatchObject({ status: "draft", version: 0 });
+    expect((await api.post(`/v1/workers/${draft.body.id}/runs`, {})).status).toBe(400);
+    expect(draft.body.schedule).toBe("45 20 * * MON");
+    const inbox = await api.post("/v1/inbox", { workerName: "Support", customer: "Asha", channel: "widget", reason: "Review" });
+    const assign = `/v1/inbox/${inbox.body.id}/assign`;
+    expect((await api.post(assign, { memberId: foreignId })).status).toBe(400);
+    expect((await api.post(assign, { memberId })).body).toMatchObject({ status: "taken", assignee: "Test Owner" });
+  });
+
+  it("pins a rolled-back graph to the prior release", async () => {
+    const api = client(ctx.app, await signup(ctx.app));
+    const draft = await api.post("/v1/workers", { from: "template", templateId: "tpl-report" });
+    const path = `/v1/workers/${draft.body.id}`;
+    expect((await api.post(path + "/publish", { rolloutPercent: 10 })).status).toBe(400);
+    expect((await api.post(path + "/publish")).status).toBe(200);
+    expect((await api.post(path + "/publish", { rolloutPercent: 10 })).body.baselineVersion).toBe(1);
+    expect((await api.post(path + "/rollout", { percent: 0, version: 2 })).status).toBe(200);
+    expect((await api.post(path + "/runs")).body.workerVersion).toBe(1);
+    expect((await api.post(path + "/rollout", { percent: 100, version: 2 })).status).toBe(200);
+    expect((await api.post(path + "/runs")).body.workerVersion).toBe(2);
+  });
+
   it("creates from a template, publishes, runs and versions", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
@@ -24,13 +65,19 @@ describe("workers", () => {
     const pub = await api.post(`/v1/workers/${w.body.id}/publish`, { note: "first" });
     expect(pub.body).toMatchObject({ status: "live", version: 1 });
 
-    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await api.post("/v1/connections", { appId });
+    for (const appId of ["metaads", "googleads", "hubspot", "slack"]) await connectFixture(s, appId);
     const run = await api.post(`/v1/workers/${w.body.id}/runs`, { inputs: { range: "last_week" } });
     expect(run.status).toBe(202);
+    const regression = { runId: run.body.id, expected: "Report last week", category: "regression" };
+    const saved = await api.post(`/v1/workers/${w.body.id}/evals`, regression);
+    expect(saved.status).toBe(201);
+    expect(JSON.parse(saved.body.input)).toMatchObject({ inputs: { range: "last_week" } });
+    const other = (await api.post("/v1/workers", { from: "blank" })).body;
+    expect((await api.post(`/v1/workers/${other.id}/evals`, regression)).status).toBe(404);
     await ctx.runner.drain();
     // The graph runs step by step: three parallel pulls, the report, the summary — then the founder review.
     const waiting = (await api.get(`/v1/runs/${run.body.id}`)).body;
-    expect(waiting.status).toBe("waiting_approval");
+    expect(waiting.status, waiting.error).toBe("waiting_approval");
     const review = (await api.get("/v1/approvals?status=pending")).body.data.find((a: any) => a.title === "Founder review");
     expect(review).toBeTruthy();
     expect((await api.post(`/v1/approvals/${review.id}/decision`, { decision: "approved" })).status).toBe(200);
@@ -41,6 +88,9 @@ describe("workers", () => {
     expect(done.stepLog.length).toBeGreaterThan(0);
 
     const list = (await api.get("/v1/workers")).body.data.find((x: any) => x.id === w.body.id);
+    const metrics = await api.get(`/v1/analytics/overview?workerId=${w.body.id}`);
+    expect(metrics.body).toMatchObject({ runs: 1, reviewed: 1, automated: 0, succeeded: 1 });
+    expect(metrics.body.hourly).toHaveLength(1);
     expect(list.runs30d).toBe(1);
     expect(list.successRate).toBe(1);
 
@@ -66,7 +116,7 @@ describe("workers", () => {
     expect(draft.body.interaction).toBe("scheduled");
     expect(draft.body.apps).toEqual(expect.arrayContaining(["shopify", "slack"]));
 
-    await api.post("/v1/connections", { appId: "shopify" });
+    await connectFixture(s, "shopify");
     const t = await api.post("/v1/threads", { text: "Weekly: summarise Shopify orders into a report" });
     await ctx.runner.drain();
     const saved = await api.post("/v1/workers", { from: "thread", threadId: t.body.id, name: "Weekly orders" });

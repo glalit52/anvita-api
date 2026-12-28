@@ -1,7 +1,8 @@
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
-import { refreshTokens } from "../db/schema.js";
+import { refreshTokens, users } from "../db/schema.js";
+import { AppError } from "../lib/errors.js";
 import { sha256 } from "../lib/crypto.js";
 import { newId, randomString } from "../lib/ids.js";
 import { signAccessToken } from "../plugins/auth.js";
@@ -14,6 +15,11 @@ export type Amr = "pwd" | "pwd+otp" | "sso";
  * requirements apply to the whole session, and a session can be revoked as one.
  */
 export async function issueTokens(userId: string, userAgent?: string, opts: { ip?: string; amr?: Amr; sessionId?: string; authTime?: Date } = {}) {
+  // Backstop for every sign-in path: an account whose email isn't confirmed never gets a session.
+  if (config.EMAIL_VERIFICATION === "required") {
+    const [u] = await db.select({ v: users.emailVerifiedAt }).from(users).where(eq(users.id, userId));
+    if (u && !u.v) throw new AppError(403, "email_not_verified", "Confirm your email address to sign in. We've emailed you a link.");
+  }
   const refresh = `rt_${randomString(48)}`;
   const sessionId = opts.sessionId ?? newId("ses");
   const authTime = opts.authTime ?? new Date();

@@ -1,5 +1,6 @@
+import { connectFixture } from "./provider-fixture.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { client, setup, signup, type Ctx } from "./helpers.js";
+import { client, setup, signup, type Ctx, verifyEmail } from "./helpers.js";
 
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
@@ -36,7 +37,7 @@ describe("agent runs", () => {
     expect((await api.get(`/v1/runs/${t.body.run.id}`)).body.status).toBe("waiting_auth");
 
     for (const appId of ["metaads", "gmail"]) {
-      expect((await api.post("/v1/connections", { appId })).status).toBe(201);
+      await connectFixture(s, appId);
       await ctx.runner.drain();
     }
 
@@ -48,10 +49,13 @@ describe("agent runs", () => {
     expect(appr).toMatchObject({ action: "gmail.send", status: "pending", approverRole: "owner" });
     expect(appr.reason).toContain("External email");
 
-    // Approver edits the subject before approving.
-    const dec = await api.post(`/v1/approvals/${approvalId}/decision`, { decision: "approved", payload: { subject: "Weekly ROAS (edited)" } });
+    const notices = (await api.get("/v1/notifications")).body.data;
+    expect(notices).toEqual(expect.arrayContaining([expect.objectContaining({ href: `/approvals?id=${approvalId}` })]));
+
+    // The reviewer edits the draft before the waiting run resumes.
+    const dec = await api.post(`/v1/approvals/${approvalId}/decision`, { decision: "approved", payload: { subject: "Weekly ROAS (edited)", body: "Reviewed investor update" } });
     expect(dec.status).toBe(200);
-    expect(dec.body.preview.subject).toBe("Weekly ROAS (edited)");
+    expect(dec.body.preview).toMatchObject({ subject: "Weekly ROAS (edited)", body: "Reviewed investor update" });
     expect((await api.post(`/v1/approvals/${approvalId}/decision`, { decision: "rejected" })).status).toBe(409);
     await ctx.runner.drain();
 
@@ -80,7 +84,7 @@ describe("agent runs", () => {
   it("does not send when the approval is rejected", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(s, "gmail");
     const t = await api.post("/v1/threads", { text: "Draft a summary and email it to someone@outside.com" });
     await ctx.runner.drain();
     const pending = (await api.get("/v1/approvals?status=pending")).body.data;
@@ -97,7 +101,7 @@ describe("agent runs", () => {
   it("enforces deny policies without asking", async () => {
     const s = await signup(ctx.app);
     const api = client(ctx.app, s);
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(s, "gmail");
     const p = await api.post("/v1/policies", { name: "No email at all", appliesTo: "gmail.send", condition: "always", effect: "deny", priority: 1 });
     expect(p.status).toBe(201);
     expect((await api.post("/v1/policies", { name: "bad", appliesTo: "*", condition: "amount >", effect: "deny" })).status).toBe(400);
@@ -116,14 +120,39 @@ describe("agent runs", () => {
   it("only lets sufficiently senior roles approve", async () => {
     const owner = await signup(ctx.app);
     const api = client(ctx.app, owner);
-    await api.post("/v1/connections", { appId: "gmail" });
+    await connectFixture(owner, "gmail");
     await api.post("/v1/threads", { text: "Email this to x@elsewhere.com" });
     await ctx.runner.drain();
     const [a] = (await api.get("/v1/approvals?status=pending")).body.data;
     const inv = await api.post("/v1/members", { name: "M", email: "m@acme.in", role: "member" });
     const join = await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", payload: { token: inv.body.inviteLink.split("/invite/")[1], password: "member-password-1" } });
-    const member = client(ctx.app, { token: join.json().accessToken });
+    expect(join.json()).toMatchObject({ verificationRequired: true });
+    const member = client(ctx.app, { token: (await verifyEmail(ctx.app, "m@acme.in")).accessToken });
+    const privateNote = await api.post("/v1/memories", { scope: "user", type: "preference", content: "Write my summaries in Hindi" });
+    const memoryPath = "/v1/memories/" + privateNote.body.id;
+    expect((await api.get("/v1/memories?scope=user")).body.data).toHaveLength(1);
+    expect((await member.get("/v1/memories?scope=user")).body.data).toHaveLength(0);
+    expect((await member.patch(memoryPath, { content: "Changed" })).status).toBe(404);
+    expect((await member.del(memoryPath)).status).toBe(404);
     expect((await member.post(`/v1/approvals/${a.id}/decision`, { decision: "approved" })).status).toBe(403);
+  });
+
+  it("holds a queued chat until resumed and closes outstanding reviews on stop", async () => {
+    const session = await signup(ctx.app);
+    const api = client(ctx.app, session);
+    await connectFixture(session, "gmail");
+    const chat = await api.post("/v1/threads", { text: "Email this to x@elsewhere.com" });
+    const path = "/v1/runs/" + chat.body.run.id;
+    expect((await api.post(path + "/pause", { paused: true })).status).toBe(200);
+    await ctx.runner.drain();
+    expect((await api.get(path)).body).toMatchObject({ pausedByUser: true, status: "waiting" });
+    await api.post(path + "/pause", { paused: false });
+    await ctx.runner.drain();
+    const [approval] = (await api.get("/v1/approvals?status=pending")).body.data;
+    expect(approval.runId).toBe(chat.body.run.id);
+    await api.post(path + "/cancel");
+    expect((await api.post(`/v1/approvals/${approval.id}/decision`, { decision: "approved" })).status).toBe(409);
+    expect((await api.get("/v1/approvals?status=pending")).body.data).toHaveLength(0);
   });
 
   it("cancels a waiting run", async () => {
@@ -133,7 +162,7 @@ describe("agent runs", () => {
     await ctx.runner.drain();
     expect((await api.get(`/v1/runs/${t.body.run.id}`)).body.status).toBe("waiting_auth");
     expect((await api.post(`/v1/runs/${t.body.run.id}/cancel`)).body.status).toBe("cancelled");
-    await api.post("/v1/connections", { appId: "shopify" });
+    await connectFixture(s, "shopify");
     await ctx.runner.drain();
     expect((await api.get(`/v1/runs/${t.body.run.id}`)).body.status).toBe("cancelled");
   });

@@ -8,6 +8,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   real,
   text,
   timestamp,
@@ -50,6 +51,8 @@ export const users = pgTable("users", {
   totpPendingEnc: text("totp_pending_enc"),
   recoveryCodes: text("recovery_codes").array().notNull().default(sql`'{}'::text[]`),
   lastActiveAt: ts("last_active_at"),
+  /** Null until the person clicks the link emailed to them; they can't sign in before that. */
+  emailVerifiedAt: ts("email_verified_at"),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("users_email_uq").on(sql`lower(${t.email})`)]);
 
@@ -229,6 +232,10 @@ export const customApis = pgTable("custom_apis", {
 // ─── Conversations & runs ──────────────────────────────────────────────────────
 
 export const threads = pgTable("threads", {
+  jobOwner: text("job_owner"),
+  jobDueAt: ts("job_due_at"),
+  jobCompletedAt: ts("job_completed_at"),
+  jobRemindedAt: ts("job_reminded_at"),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   createdBy: text("created_by"),
@@ -258,10 +265,32 @@ export const messages = pgTable("messages", {
   createdAt: createdAt(),
 }, (t) => [index("messages_thread_idx").on(t.threadId, t.createdAt)]);
 
+export type FeedbackRating = "up" | "down";
+export const FEEDBACK_REASONS = ["inaccurate", "not_helpful", "incomplete", "wrong_tool", "too_slow", "other"] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+/** A person's thumbs up/down on an assistant answer; one row per (message, person). */
+export const messageFeedback = pgTable("message_feedback", {
+  messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  threadId: text("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  rating: text("rating").$type<FeedbackRating>().notNull(),
+  reason: text("reason").$type<FeedbackReason>(),
+  comment: text("comment"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [
+  primaryKey({ columns: [t.messageId, t.userId] }),
+  index("message_feedback_ws_idx").on(t.workspaceId, t.updatedAt),
+  index("message_feedback_thread_idx").on(t.threadId, t.userId),
+]);
+
 /** "waiting": parked on a timer (Wait step) or a called Worker. */
 export type RunStatus = "queued" | "running" | "waiting" | "waiting_approval" | "waiting_auth" | "succeeded" | "failed" | "cancelled";
 
 export const runs = pgTable("runs", {
+  pausedByUser: boolean("paused_by_user").notNull().default(false),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   kind: text("kind").$type<"agent" | "worker" | "test">().notNull(),
@@ -290,6 +319,13 @@ export const runs = pgTable("runs", {
   createdAt: createdAt(),
 }, (t) => [index("runs_ws_created_idx").on(t.workspaceId, t.createdAt), index("runs_worker_idx").on(t.workerId, t.createdAt), index("runs_parent_idx").on(t.parentRunId)]);
 
+export const messageReceipts = pgTable("message_receipts", {
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  providerId: text("provider_id").notNull(),
+  status: text("status").notNull(),
+  receivedAt: ts("received_at").notNull().defaultNow(),
+}, table => [primaryKey({ columns: [table.workspaceId, table.providerId] })]);
+
 export const runSteps = pgTable("run_steps", {
   id: text("id").primaryKey(),
   runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
@@ -312,6 +348,10 @@ export const runSteps = pgTable("run_steps", {
 export type ApprovalAlert = { kind: "email"; to: string } | { kind: "slack"; channel: string; ts: string } | { kind: "whatsapp"; to: string } | { kind: "push"; userId: string };
 
 export const approvals = pgTable("approvals", {
+  decisionNote: text("decision_note"),
+  decidedByUserId: text("decided_by_user_id"),
+  excludedUserId: text("excluded_user_id"),
+  remindedAt: ts("reminded_at"),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   runId: text("run_id"),
@@ -379,6 +419,8 @@ export interface WorkerNode {
 export interface WorkerEdge { id: string; source: string; target: string; label?: string }
 
 export const workers = pgTable("workers", {
+  rolloutPercent: integer("rollout_percent").notNull().default(100),
+  baselineVersion: integer("baseline_version"),
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
@@ -628,6 +670,8 @@ export const subscriptions = pgTable("subscriptions", {
   cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
   /** A plan change waiting for checkout to complete. */
   pendingPlan: text("pending_plan"),
+  /** The checkout it waits on: "stripe:<checkout session>" or "razorpay:<subscription>". */
+  pendingRef: text("pending_ref"),
   updatedAt: updatedAt(),
 }, (t) => [index("subscriptions_provider_ref_idx").on(t.provider, t.providerRef)]);
 
@@ -659,6 +703,13 @@ export const invoices = pgTable("invoices", {
 }, (t) => [uniqueIndex("invoices_number_uq").on(t.number), uniqueIndex("invoices_provider_ref_uq").on(t.providerRef), index("invoices_ws_idx").on(t.workspaceId, t.issuedAt)]);
 
 /** Provider-side plan ids (Razorpay plans are created once per plan + interval + price). */
+/** Provider payments already applied to a subscription period (first confirmation wins). */
+export const paymentConfirmations = pgTable("payment_confirmations", {
+  ref: text("ref").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  createdAt: createdAt(),
+});
+
 export const providerPlans = pgTable("provider_plans", {
   key: text("key").primaryKey(),
   providerId: text("provider_id").notNull(),
@@ -740,7 +791,7 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
 
 /**
  * Inbound channels a workspace exposes: a website chat widget, an inbound email address, a phone
- * number (voice provider) or a Microsoft Teams bot. Each routes to a Worker (or Anvita). `key` is
+ * number (voice provider) or a Microsoft Teams bot. Each routes to a Worker (or Medha). `key` is
  * the public id used in widget embeds and webhook URLs; secrets live encrypted in `secretEnc`.
  */
 export const channelEndpoints = pgTable("channel_endpoints", {
@@ -761,7 +812,7 @@ export const channelEndpoints = pgTable("channel_endpoints", {
 
 // ─── Platform (operator) administration ────────────────────────────────────────
 
-/** Anvita staff who operate the platform. Never visible to tenants. */
+/** Medha staff who operate the platform. Never visible to tenants. */
 export const platformStaff = pgTable("platform_staff", {
   userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
   role: text("role").$type<"superadmin" | "support" | "billing">().notNull(),
@@ -812,7 +863,7 @@ export const announcements = pgTable("announcements", {
   createdAt: createdAt(),
 });
 
-/** Proactive suggestions: recurring requests Anvita noticed in chat that a Worker could take over. */
+/** Proactive suggestions: recurring requests Medha noticed in chat that a Worker could take over. */
 export const automationSuggestions = pgTable("automation_suggestions", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),

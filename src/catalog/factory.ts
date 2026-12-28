@@ -223,27 +223,27 @@ export function compileThread(thread: Thread, name: string, owner: string, sched
     if (advance) y += 140;
     return id;
   };
-  const trigger = push({ kind: "trigger", title: schedule, subtitle: "Schedule · Asia/Kolkata", config: { cron: "0 9 * * MON", timezone: "Asia/Kolkata" } });
+  const repeat = /^Every (day|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) ([01]\d|2[0-3]):([0-5]\d) IST$/i.exec(schedule);
+  const weekday = repeat?.[1].toLowerCase() === "day" ? "*" : repeat?.[1].slice(0, 3).toUpperCase();
+  const cron = repeat ? `${Number(repeat[3])} ${Number(repeat[2])} * * ${weekday}` : "0 9 * * MON";
+  const trigger = push({ kind: "trigger", title: schedule, subtitle: "Schedule · Asia/Kolkata", config: { cron, timezone: "Asia/Kolkata" } });
   const tools = steps.filter((s) => s.kind === "tool" && s.appId);
   const readable = tools.filter((s) => readAction(s.appId!));
   const toolIds = readable.map((s, i) => push({ kind: "tool", title: s.label.replace(/^(Fetched|Searched|Queried|Pulled|Exported|Researched|Checked)\s+/i, ""), subtitle: readAction(s.appId!), appId: s.appId, config: { action: readAction(s.appId!)!, sideEffect: "none", range: "{{ trigger.range ?? 'last_7d' }}" } }, (i - (readable.length - 1) / 2) * 260, false));
   if (readable.length) y += 140;
   toolIds.forEach((id) => edges.push({ id: `${trigger}-${id}`, source: trigger, target: id }));
-  const code = push({ kind: "code", title: "Analysis script (frozen)", subtitle: "Compiled from this run · no LLM cost", appId: "sandbox", config: { language: "python", frozen: true } });
-  (toolIds.length ? toolIds : [trigger]).forEach((id) => edges.push({ id: `${id}-${code}`, source: id, target: code }));
-  const agent = push({ kind: "agent", title: "Write summary", subtitle: "Balanced (Sonnet) · output schema", config: { model: "Balanced (Sonnet)", instructions: "Summarise the results in 3 bullets and flag anomalies." } });
-  edges.push({ id: `${code}-${agent}`, source: code, target: agent });
+  const prompt = thread.messages.filter((m) => m.role === "user").flatMap((m) => m.blocks.flatMap((b) => b.type === "text" ? [b.text] : [])).join("\n").slice(-5000);
+  const agent = push({ kind: "agent", title: "Prepare result", config: { instructions: prompt || thread.title, model: "Balanced (Sonnet)" } });
+  (toolIds.length ? toolIds : [trigger]).forEach((id) => edges.push({ id: `${id}-${agent}`, source: id, target: agent }));
   let last = agent;
   if (hasApproval) {
     const ap = push({ kind: "approval", title: "Owner approval", subtitle: "24h timeout", config: { approvers: "role:owner", timeout: "24h" } });
     edges.push({ id: `${last}-${ap}`, source: last, target: ap });
     last = ap;
   }
-  const send = push({ kind: "send", title: thread.channel === "slack" ? "Post results to #general" : "Email the results", subtitle: thread.channel === "slack" ? "Slack" : "Email", appId: thread.channel === "slack" ? "slack" : "gmail", config: thread.channel === "slack" ? { channel: "slack", to: "#general" } : { channel: "gmail", to: "{{ trigger.email ?? '' }}", subject: name } });
-  edges.push({ id: `${last}-${send}`, source: last, target: send, label: hasApproval ? "approved" : undefined });
-  const end = push({ kind: "end", title: "Done" });
-  edges.push({ id: `${send}-${end}`, source: send, target: end });
-  const apps = Array.from(new Set(tools.map((t) => t.appId!).concat(thread.channel === "slack" ? ["slack"] : ["gmail"])));
+  const end = push({ kind: "end", title: "Save result", config: { outcome: "{{ last_text }}" } });
+  edges.push({ id: `${last}-${end}`, source: last, target: end, label: hasApproval ? "approved" : undefined });
+  const apps = Array.from(new Set(tools.map((t) => t.appId!)));
   return base(
     {
       name,
@@ -252,7 +252,7 @@ export function compileThread(thread: Thread, name: string, owner: string, sched
       emoji: "📈",
       color: "#5B4CF0",
       apps,
-      channels: [thread.channel === "slack" ? "Slack" : "Email"],
+      channels: [],
       trigger: schedule,
       status: "live",
       version: 1,

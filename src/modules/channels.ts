@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { messageReceipts } from "../db/schema.js";
 import type { FastifyPluginAsync } from "fastify";
 import { config } from "../config.js";
 import { enqueue } from "../jobs/queue.js";
@@ -62,6 +65,17 @@ export const channelRoutes: FastifyPluginAsync = async (app) => {
         const conn = await connectionByExternalId("whatsapp", change.value.metadata.phone_number_id);
         if (!conn) continue;
         if (!verifyMetaSignature(raw(req), req.headers["x-hub-signature-256"] as string, conn.credentials.fields?.app_secret)) return reply.status(401).send({ error: { code: "unauthorized", message: "Bad signature" } });
+        // Receipts may precede the step log, arrive out of order, or be retried by Meta.
+        const stages = ["sent", "failed", "delivered", "read"];
+        for (const receipt of change.value.statuses ?? []) {
+          if (typeof receipt.id !== "string" || !receipt.id || !stages.includes(receipt.status)) continue;
+          await db.insert(messageReceipts).values({ workspaceId: conn.workspaceId, providerId: receipt.id, status: receipt.status })
+            .onConflictDoUpdate({
+              target: [messageReceipts.workspaceId, messageReceipts.providerId],
+              set: { status: receipt.status, receivedAt: new Date() },
+              setWhere: sql`array_position(ARRAY['sent','failed','delivered','read'], ${messageReceipts.status}) < ${stages.indexOf(receipt.status) + 1}`,
+            });
+        }
         const fresh = [];
         for (const m of change.value.messages ?? []) if (await firstDelivery(`wa:${m.id}`)) fresh.push(m);
         if (fresh.length) await enqueue("whatsapp.message", { value: { ...change.value, messages: fresh } }, { maxAttempts: 3 });

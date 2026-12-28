@@ -2,13 +2,15 @@ import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { runSteps, invoices, approvals, creditLedger, inboxConversations, messages, payments, runs, threads, workers, workspaces } from "../db/schema.js";
+import { notify } from "../services/notifications.js";
+import { memberships, runSteps, invoices, approvals, creditLedger, inboxConversations, messages, payments, runs, threads, workers, workspaces } from "../db/schema.js";
 import { sendToChannel } from "../channels/deliver.js";
 import { AppError, assertFound, badRequest, conflict } from "../lib/errors.js";
 import { config, modelProvider } from "../config.js";
 import { modelFor } from "../runtime/model.js";
 import { modelSettings, saveApiKey, validateApiKey } from "../services/model-settings.js";
-import { basePrice, createCheckout, discountFor, markPaid, PACKS, priceFor, providers, verifyRazorpayPayment } from "../services/payments.js";
+import { basePrice, createCheckout, discountFor, PACKS, priceFor, providers } from "../services/payments.js";
+import { reconcileWorkspace, verifyRazorpayCredits, verifyRazorpaySubscription, verifyStripeCheckout, type VerifyResult } from "../services/billing-verify.js";
 import { newId } from "../lib/ids.js";
 import { auth } from "../plugins/auth.js";
 import { audit } from "../services/audit.js";
@@ -49,6 +51,8 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     };
     return {
       provider: s.apiKey ? "byo" : modelProvider(),
+      /** False when nothing can answer: no workspace key and no platform key on this server. */
+      ready: !!s.apiKey || modelProvider() === "scripted" || !!config.ANTHROPIC_API_KEY,
       act: config.MODEL_ACT,
       plan: config.MODEL_PLAN,
       fast: config.MODEL_FAST,
@@ -91,6 +95,16 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     trialEndsAt: s.trialEndsAt?.toISOString() ?? null,
     cancelAtPeriodEnd: s.cancelAtPeriodEnd,
     pendingPlan: s.pendingPlan,
+  });
+
+  // Public price list for the marketing site's /pricing page: no workspace data, safe to cache.
+  app.get("/public/plans", { schema: { tags: ["billing"] } }, async (_req, reply) => {
+    reply.header("Cache-Control", "public, max-age=300, s-maxage=3600");
+    return {
+      currency: config.BILLING_CURRENCY.toUpperCase(),
+      topupPricePer1000: config.CREDITS_PRICE_PER_1000,
+      plans: PLANS.map((p) => ({ id: p.id, name: p.name, description: p.description, price: p.price, yearlyPrice: p.price === null ? null : periodPrice(p, "year"), credits: p.credits, limits: p.limits, featureLabels: p.features.map((f) => FEATURE_LABEL[f]) })),
+    };
   });
 
   app.get("/billing/plans", { preHandler: app.authorize("workspace:read"), schema: { tags: ["billing"] } }, async (req) => {
@@ -172,38 +186,62 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     return createCheckout({ workspaceId: a.workspaceId, userId: a.userId, credits: req.body.credits, provider: req.body.provider });
   });
 
-  /** Razorpay Checkout success handler: verify the signature and grant credits (the webhook does the same, idempotently). */
-  app.post("/billing/razorpay/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ orderId: z.string(), paymentId: z.string(), signature: z.string() }) } }, async (req) => {
+  // Checkout confirmation. Each route asks the provider whether the payment really went through,
+  // so credits and plans activate without webhooks configured in the provider's dashboard.
+  // Webhooks, when set up, confirm the same payments idempotently.
+  // The balance fields stay at the top level too, as the Razorpay verify route always returned them.
+  const verified = async (workspaceId: string, r: VerifyResult) => {
+    const balance = await getBalance(workspaceId);
+    return { ...balance, ...r, balance, subscription: serializeSub(await getSubscription(workspaceId)) };
+  };
+
+  /** Razorpay Checkout success handler for a credit order. */
+  app.post("/billing/razorpay/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ orderId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) }) } }, async (req) => {
     const a = auth(req);
-    if (!verifyRazorpayPayment(req.body.orderId, req.body.paymentId, req.body.signature)) throw badRequest("Payment signature didn't verify");
-    const [p] = await db.select().from(payments).where(and(eq(payments.provider, "razorpay"), eq(payments.providerRef, req.body.orderId), eq(payments.workspaceId, a.workspaceId)));
-    assertFound(p, "Payment");
-    await markPaid("razorpay", req.body.orderId, { razorpayPaymentId: req.body.paymentId });
-    return getBalance(a.workspaceId);
+    return verified(a.workspaceId, await verifyRazorpayCredits(a.workspaceId, req.body));
+  });
+
+  /** Razorpay Checkout success handler for a subscription (first charge or mandate). */
+  app.post("/billing/razorpay/subscription/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ subscriptionId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) }) } }, async (req) => {
+    const a = auth(req);
+    return verified(a.workspaceId, await verifyRazorpaySubscription(a.workspaceId, req.body));
+  });
+
+  /** Stripe Checkout redirected back with ?session_id=… (credit pack or subscription). */
+  app.post("/billing/stripe/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ sessionId: z.string().min(1).max(300) }) } }, async (req) => {
+    const a = auth(req);
+    return verified(a.workspaceId, await verifyStripeCheckout(a.workspaceId, req.body.sessionId));
+  });
+
+  /** Check this workspace's unfinished checkouts with the providers (the billing page calls it on load). */
+  app.post("/billing/reconcile", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => {
+    const a = auth(req);
+    const completed = await reconcileWorkspace(a.workspaceId);
+    return { completed, balance: await getBalance(a.workspaceId), subscription: serializeSub(await getSubscription(a.workspaceId)) };
   });
 
   /** Manual top-up for self-hosted / development setups without a payment provider. */
   app.post("/billing/topup", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ credits: z.number().int().min(1000).max(10_000_000), reference: z.string().max(200).optional() }) } }, async (req) => {
-    const a = auth(req);
-    const avail = providers();
-    if (avail.razorpay || avail.stripe) throw badRequest("Buy credits through checkout");
-    await grant(a.workspaceId, req.body.credits, "topup", { by: a.userId, provider: "manual", reference: req.body.reference ?? null });
-    await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "billing.topup", target: `${req.body.credits.toLocaleString("en-IN")} credits`, ip: req.ip });
-    const balance = await getBalance(a.workspaceId);
-    await publish({ workspaceId: a.workspaceId, type: "billing.updated", data: balance });
-    return balance;
+    throw badRequest("Purchase credits through a configured checkout provider.");
   });
 
   // ─── Analytics ───
-  app.get("/analytics/overview", { preHandler: app.authorize("workspace:read"), schema: { tags: ["analytics"], querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }) } }, async (req) => {
+  app.get("/analytics/overview", { preHandler: app.authorize("workspace:read"), schema: { tags: ["analytics"], querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30), workerId: z.string().optional() }) } }, async (req) => {
     const a = auth(req);
     const since = new Date(Date.now() - req.query.days * 86400_000);
-    const scope = and(eq(runs.workspaceId, a.workspaceId), gte(runs.createdAt, since));
+    const reviewed = sql`exists (select 1 from approvals ap where ap.run_id = ${runs.id} and ap.workspace_id = ${runs.workspaceId})`;
+    const scope = and(eq(runs.workspaceId, a.workspaceId), sql`${runs.kind} <> 'test'`, gte(runs.createdAt, since), req.query.workerId ? eq(runs.workerId, req.query.workerId) : undefined);
+    const hourly = req.query.workerId ? await db.select({
+      hour: sql<number>`extract(hour from ${runs.createdAt} at time zone 'Asia/Kolkata')::int`,
+      count: sql<number>`count(*)::int`,
+    }).from(runs).where(scope).groupBy(sql`1`) : [];
     const [totals] = await db
       .select({
         runs: sql<number>`count(*)::int`,
         succeeded: sql<number>`count(*) filter (where ${runs.status} = 'succeeded')::int`,
         failed: sql<number>`count(*) filter (where ${runs.status} = 'failed')::int`,
+        reviewed: sql<number>`count(*) filter (where ${reviewed})::int`,
+        automated: sql<number>`count(*) filter (where ${runs.kind} = 'worker' and ${runs.status} = 'succeeded' and not ${reviewed})::int`,
         agentRuns: sql<number>`count(*) filter (where ${runs.kind} = 'agent')::int`,
         workerRuns: sql<number>`count(*) filter (where ${runs.kind} = 'worker')::int`,
         credits: sql<number>`coalesce(sum(${runs.creditsUsed}),0)::int`,
@@ -217,18 +255,18 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
         runs: sql<number>`count(*)::int`,
         agent: sql<number>`coalesce(sum(${runs.creditsUsed}) filter (where ${runs.kind} = 'agent'),0)::int`,
         workers: sql<number>`coalesce(sum(${runs.creditsUsed}) filter (where ${runs.kind} = 'worker'),0)::int`,
-        automated: sql<number>`count(*) filter (where ${runs.kind} = 'worker' and ${runs.status} = 'succeeded')::int`,
+        automated: sql<number>`count(*) filter (where ${runs.kind} = 'worker' and ${runs.status} = 'succeeded' and not ${reviewed})::int`,
       })
       .from(runs)
       .where(scope)
       .groupBy(sql`1`)
       .orderBy(sql`1`);
     const byWorker = await db
-      .select({ workerId: runs.workerId, name: workers.name, emoji: workers.emoji, runs: sql<number>`count(*)::int`, succeeded: sql<number>`count(*) filter (where ${runs.status} = 'succeeded')::int`, credits: sql<number>`coalesce(sum(${runs.creditsUsed}),0)::int` })
+      .select({ workerId: runs.workerId, name: workers.name, emoji: workers.emoji, color: workers.color, runs: sql<number>`count(*)::int`, succeeded: sql<number>`count(*) filter (where ${runs.status} = 'succeeded')::int`, credits: sql<number>`coalesce(sum(${runs.creditsUsed}),0)::int` })
       .from(runs)
       .innerJoin(workers, eq(workers.id, runs.workerId))
       .where(and(scope, eq(runs.kind, "worker")))
-      .groupBy(runs.workerId, workers.name, workers.emoji)
+      .groupBy(runs.workerId, workers.name, workers.emoji, workers.color)
       .orderBy(sql`4 desc`);
     const [appr] = await db
       .select({
@@ -255,9 +293,10 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     const finished = totals.succeeded + totals.failed;
     return {
       days: req.query.days,
+      hourly,
       ...totals,
       successRate: finished ? totals.succeeded / finished : 0,
-      automationRate: totals.runs ? totals.workerRuns / totals.runs : 0,
+      automationRate: totals.runs ? totals.automated / totals.runs : 0,
       // Estimate: 12 minutes of manual work saved per successful run.
       hoursSaved: Math.round((totals.succeeded * 12) / 60),
       byDay,
@@ -319,6 +358,24 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     await publish({ workspaceId, type: "inbox.updated", data: serializeInbox(c) });
     return serializeInbox(c);
   };
+
+  app.post("/inbox/:id/assign", {
+    preHandler: app.authorize("inbox:write"),
+    schema: { tags: itags, params: idParam, body: z.object({ memberId: z.string() }) },
+  }, async req => {
+    const a = auth(req);
+    return db.transaction(async tx => {
+      const [member] = await tx.select().from(memberships).where(and(eq(memberships.workspaceId, a.workspaceId), eq(memberships.id, req.body.memberId), eq(memberships.status, "active")));
+      if (!member?.userId || member.role === "viewer") throw badRequest("Choose an active team member with inbox access");
+      const [row] = await tx.update(inboxConversations).set({ status: "taken", assigneeId: member.userId, assigneeName: member.name, updatedAt: new Date() })
+        .where(and(eq(inboxConversations.workspaceId, a.workspaceId), eq(inboxConversations.id, req.params.id), sql`${inboxConversations.status} <> 'resolved'`)).returning();
+      if (!row) throw conflict("Open the conversation before assigning it");
+      await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "inbox.assigned", target: row.id, payload: { memberId: member.id } }, tx);
+      await notify({ workspaceId: a.workspaceId, appId: "anvita", userIds: [member.userId], title: "Conversation assigned to you", meta: row.customer, href: "/inbox?id=" + encodeURIComponent(row.id) }, tx);
+      await publish({ workspaceId: a.workspaceId, type: "inbox.updated", data: serializeInbox(row) }, tx);
+      return serializeInbox(row);
+    });
+  });
 
   app.post("/inbox/:id/take", { preHandler: app.authorize("inbox:write"), schema: { tags: itags, params: idParam } }, async (req) => {
     const a = auth(req);

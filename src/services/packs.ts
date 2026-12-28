@@ -21,7 +21,7 @@ interface PackKb { name: string; description: string; starter?: { title: string;
 interface PackPolicy { name: string; appliesTo: string; condition: string; effect: "allow" | "approve" | "deny"; approvers: string | null; priority: number }
 export interface DepartmentPack { id: string; name: string; emoji: string; description: string; templates: string[]; knowledge: PackKb[]; policies: PackPolicy[]; settings?: Record<string, string | number | boolean>; notes?: string }
 
-const STARTER_NOTE = "Starter document from the Anvita pack — replace it with your company's own version.";
+const STARTER_NOTE = "Starter document from the Medha pack — replace it with your company's own version.";
 
 export const DEPARTMENT_PACKS: DepartmentPack[] = [
   {
@@ -304,7 +304,7 @@ export async function listPacks(workspaceId: string) {
     description: p.description,
     notes: p.notes ?? null,
     installed: installed.has(p.id),
-    employees: p.templates.map((t) => templateById[t]).filter(Boolean).map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, description: t.description, apps: t.apps, interaction: t.interaction })),
+    employees: p.templates.map((t) => templateById[t]).filter(Boolean).map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, color: t.color, description: t.description, apps: t.apps, interaction: t.interaction })),
     knowledge: p.knowledge.map((k) => k.name),
     policies: p.policies.map((x) => x.name),
   }));

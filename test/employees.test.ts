@@ -1,3 +1,4 @@
+import { connectFixture } from "./provider-fixture.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EMPLOYEE_TEMPLATES } from "../src/workflow/employees.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
@@ -11,7 +12,7 @@ async function runTemplate(templateId: string, inputs: Record<string, unknown>) 
   const s = await signup(ctx.app);
   const api = client(ctx.app, s);
   const tpl = EMPLOYEE_TEMPLATES.find((t) => t.meta.id === templateId)!;
-  for (const appId of tpl.meta.apps) await api.post("/v1/connections", { appId });
+  for (const appId of tpl.meta.apps) await connectFixture(s, appId);
   const w = await api.post("/v1/workers", { from: "template", templateId });
   expect(w.status, JSON.stringify(w.body)).toBe(201);
   const pub = await api.post(`/v1/workers/${w.body.id}/publish`, {});
