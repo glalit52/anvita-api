@@ -12,7 +12,8 @@ import { newId, randomString } from "../lib/ids.js";
 import { auth } from "../plugins/auth.js";
 import { SignJWT, jwtVerify } from "jose";
 import { decrypt, encrypt } from "../lib/crypto.js";
-import { isConsumerDomain, newRecoveryCodes, newTotpSecret, otpauthUrl, policyFrom, securityPolicy, verifyTotp } from "../services/security.js";
+import { isConsumerDomain, newTotpSecret, otpauthUrl, policyFrom, securityPolicy } from "../services/security.js";
+import { RECOVERY_CODES_COUNT, auditForUser, checkSecondFactor, claimTotpStep, createMfaChallenge, matchTotp, newRecoveryCodeSet, notifyMfa, readMfaChallenge } from "../services/mfa.js";
 import { issueTokens, listSessions, revokeAllSessions, revokeSession, type Amr } from "../services/sessions.js";
 import { audit } from "../services/audit.js";
 import { serializeUser } from "../services/serializers.js";
@@ -27,24 +28,6 @@ const email = z.string().trim().toLowerCase().email().max(254);
 const password = z.string().min(10, "Use at least 10 characters").max(200);
 
 export { issueTokens };
-
-const mfaSecret = new TextEncoder().encode(`${config.JWT_SECRET}:mfa`);
-
-/** Short-lived proof that the password was right, exchanged for tokens with a TOTP or recovery code. */
-async function mfaChallenge(userId: string) {
-  return new SignJWT({ typ: "mfa" }).setProtectedHeader({ alg: "HS256" }).setSubject(userId).setIssuedAt().setExpirationTime("5m").sign(mfaSecret);
-}
-
-/** A TOTP code, or a one-time recovery code (consumed). */
-async function checkSecondFactor(u: typeof users.$inferSelect, code: string): Promise<boolean> {
-  if (u.totpSecretEnc && verifyTotp(decrypt(u.totpSecretEnc), code)) return true;
-  const h = sha256(code.trim().toLowerCase());
-  if (u.recoveryCodes.includes(h)) {
-    await db.update(users).set({ recoveryCodes: u.recoveryCodes.filter((x) => x !== h) }).where(eq(users.id, u.id));
-    return true;
-  }
-  return false;
-}
 
 /** Domain capture: a workspace that turned it on and owns this email domain. */
 async function capturingWorkspace(emailAddr: string) {
@@ -112,25 +95,39 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     if (sso?.enforced) throw new AppError(403, "sso_required", "Your organisation requires single sign-on", { loginUrl: samlLoginUrl(sso.workspaceId) });
     // Only after the password checks out, so this doesn't reveal which addresses have accounts.
     if (!isVerified(u)) throw notVerifiedError(u, (await sendVerificationEmail(u, req.log, "signin")).sent);
-    if (u.mfaEnabled) return { mfaRequired: true, mfaToken: await mfaChallenge(u.id) };
+    if (u.mfaEnabled) return { mfaRequired: true, mfaToken: await createMfaChallenge({ userId: u.id, amr: "pwd" }) };
     await db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, u.id));
     return { ...(await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip })), ...(await meFor(u.id)) };
   });
 
-  /** Second step of sign-in for people with two-step verification on. */
+  /**
+   * Second step of sign-in for people with two-step verification on, after a password or after
+   * Google / Microsoft sign-in. Takes a code from the authenticator app or a recovery code.
+   */
   app.post("/auth/mfa", { ...loginLimit, schema: { tags, security: [], body: z.object({ mfaToken: z.string(), code: z.string().trim().min(6).max(20) }) } }, async (req) => {
-    let userId: string;
-    try {
-      const { payload } = await jwtVerify(req.body.mfaToken, mfaSecret, { algorithms: ["HS256"] });
-      if (payload.typ !== "mfa" || !payload.sub) throw new Error();
-      userId = payload.sub;
-    } catch {
-      throw unauthorized("Sign-in took too long — enter your password again");
+    const c = await readMfaChallenge(req.body.mfaToken);
+    if (!c) throw unauthorized("Sign-in took too long. Start again.");
+    const [u] = await db.select().from(users).where(eq(users.id, c.userId));
+    if (!u || u.blockedAt) throw unauthorized("Sign-in took too long. Start again.");
+    if (!u.mfaEnabled) throw unauthorized("Two-step verification was turned off. Sign in again.");
+    const f = await checkSecondFactor(u, req.body.code);
+    if (!f.ok) {
+      await auditForUser(u, "user.mfa_failed", req.ip);
+      throw unauthorized("That code isn't right. Check your authenticator app and try again.");
     }
-    const [u] = await db.select().from(users).where(eq(users.id, userId));
-    if (!u?.mfaEnabled || !(await checkSecondFactor(u, req.body.code))) throw unauthorized("That code isn't right");
+    if (f.method === "recovery") {
+      notifyMfa(u, "recovery_used", { ip: req.ip, userAgent: req.headers["user-agent"], remaining: f.remaining }, req.log);
+      await auditForUser(u, "user.mfa_recovery_code_used", req.ip, `${u.email} (${f.remaining} left)`);
+    }
     await db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, u.id));
-    return { ...(await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, amr: "pwd+otp" })), ...(await meFor(u.id)) };
+    const tokens = await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, amr: c.amr === "sso" ? "sso+otp" : "pwd+otp" });
+    return {
+      ...tokens,
+      ...(await meFor(u.id)),
+      ...(c.workspaceId ? { workspaceId: c.workspaceId } : {}),
+      ...(c.redirect ? { redirect: c.redirect } : {}),
+      ...(f.method === "recovery" ? { recoveryCodeUsed: true, recoveryCodesRemaining: f.remaining } : {}),
+    };
   });
 
   /** Rotating refresh tokens: each use revokes the old token and issues a new pair. */
@@ -184,6 +181,8 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     if (!isVerified(u)) return verificationPending(u, (await sendVerificationEmail(u, req.log, "invite")).sent);
     await db.update(memberships).set({ userId, status: "active", inviteTokenHash: null, name: req.body.name ?? m.name, lastActiveAt: new Date() }).where(eq(memberships.id, m.id));
     await audit({ workspaceId: m.workspaceId, actor: req.body.name ?? m.name, actorId: userId, action: "member.joined", target: m.email, ip: req.ip });
+    // An existing account with two-step on still needs its code to sign in.
+    if (u.mfaEnabled) return { mfaRequired: true, mfaToken: await createMfaChallenge({ userId, amr: "pwd", workspaceId: m.workspaceId }), workspaceId: m.workspaceId };
     return { ...(await issueTokens(userId, req.headers["user-agent"])), ...(await meFor(userId)), workspaceId: m.workspaceId };
   });
 
@@ -292,6 +291,12 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       const consumer = ["gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com", "live.com"].includes(domain);
       workspaceId = await db.transaction((tx) => createWorkspace(tx, { name: consumer ? `${id.name.split(" ")[0]}'s workspace` : domain.split(".")[0].replace(/^./, (c) => c.toUpperCase()), owner: { userId: u.id, name: u.name, email: u.email } }));
     } else workspaceId = m.workspaceId;
+    // Two-step verification applies to Google and Microsoft sign-in too: the web app asks for the
+    // code, then exchanges this short-lived challenge for tokens at /auth/mfa.
+    if (u.mfaEnabled) {
+      const mfaToken = await createMfaChallenge({ userId: u.id, amr: "sso", workspaceId: workspaceId ?? undefined, redirect: m ? id.redirect : "/onboarding" });
+      return reply.redirect(`${config.WEB_URL}/auth/callback#${new URLSearchParams({ mfa_token: mfaToken, email: maskEmail(u.email) })}`);
+    }
     await db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, u.id));
     const t = await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, amr: "sso" });
     const frag = new URLSearchParams({ access_token: t.accessToken, refresh_token: t.refreshToken, workspace_id: workspaceId ?? "", redirect: m ? id.redirect : "/onboarding" });
@@ -312,41 +317,134 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         security: { mfaEnabled: false, hasPassword: false, sessionMethod: "support", mfaRequired: false, ip: req.ip },
       };
     }
-    const [u] = await db.select({ mfaEnabled: users.mfaEnabled, hasPassword: users.passwordHash }).from(users).where(eq(users.id, a.userId!));
+    const [u] = await db.select({ mfaEnabled: users.mfaEnabled, hasPassword: users.passwordHash, enrolledAt: users.mfaEnrolledAt, codes: users.recoveryCodes, codesAt: users.recoveryCodesAt }).from(users).where(eq(users.id, a.userId!));
     const policy = a.workspaceId ? await securityPolicy(a.workspaceId) : null;
-    return { ...(await meFor(a.userId!)), currentWorkspaceId: a.workspaceId || null, role: a.workspaceId ? a.role : null, security: { mfaEnabled: !!u?.mfaEnabled, hasPassword: !!u?.hasPassword, sessionMethod: a.amr ?? null, mfaRequired: !!policy?.mfa && (a.amr ?? "pwd") === "pwd", ip: req.ip } };
+    return {
+      ...(await meFor(a.userId!)),
+      currentWorkspaceId: a.workspaceId || null,
+      role: a.workspaceId ? a.role : null,
+      security: {
+        mfaEnabled: !!u?.mfaEnabled,
+        hasPassword: !!u?.hasPassword,
+        sessionMethod: a.amr ?? null,
+        mfaRequired: !!policy?.mfa && (a.amr ?? "pwd") === "pwd",
+        ip: req.ip,
+        mfaEnrolledAt: u?.mfaEnabled ? (u.enrolledAt?.toISOString() ?? null) : null,
+        recoveryCodes: u?.mfaEnabled ? { total: RECOVERY_CODES_COUNT, remaining: u.codes.length, generatedAt: u.codesAt?.toISOString() ?? null } : null,
+      },
+    };
   });
 
   // ─── Two-step verification ───
+  // Available to every account, whatever the sign-in method. Changes ask for a current code,
+  // email the person and are audited in each of their workspaces.
 
-  app.post("/me/mfa/setup", { preHandler: app.authenticateUser, schema: { tags } }, async (req) => {
+  const mfaLimit = { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } };
+  const code6 = z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app");
+  const anyCode = z.string().trim().min(6).max(20);
+  // 400, not 401: the session is fine, only the code was wrong (a 401 would make the app refresh tokens).
+  const wrongCode = () => new AppError(400, "invalid_code", "That code isn't right. Check your authenticator app and try again.");
+  const ctx = (req: { ip: string; headers: { "user-agent"?: string } }) => ({ ip: req.ip, userAgent: req.headers["user-agent"] });
+  const ownUser = async (req: Parameters<typeof auth>[0]) => {
     const a = auth(req);
+    if (a.support) throw forbidden("Support sessions can't change a customer's two-step verification");
+    const [u] = await db.select().from(users).where(eq(users.id, a.userId!));
+    if (!u) throw unauthorized("User no longer exists");
+    return { a, u };
+  };
+  /** Same session, upgraded to say it was verified with a second factor. */
+  const upgraded = (u: { id: string }, a: ReturnType<typeof auth>, req: { ip: string; headers: { "user-agent"?: string } }) =>
+    a.sessionId ? issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, sessionId: a.sessionId, authTime: a.authTime, amr: a.amr?.startsWith("sso") ? "sso+otp" : "pwd+otp" }) : Promise.resolve(null);
+
+  /** Step 1 of turning it on: a new secret to scan. Nothing changes until it's confirmed. */
+  app.post("/me/mfa/setup", { ...mfaLimit, preHandler: app.authenticateUser, schema: { tags } }, async (req) => {
+    const { u } = await ownUser(req);
+    if (u.mfaEnabled) throw conflict("Two-step verification is already on. To use a new phone, choose “Move to a new phone”.");
     const secret = newTotpSecret();
-    await db.update(users).set({ totpPendingEnc: encrypt(secret) }).where(eq(users.id, a.userId!));
-    return { secret, otpauthUrl: otpauthUrl(secret, a.email ?? a.userName) };
+    await db.update(users).set({ totpPendingEnc: encrypt(secret) }).where(eq(users.id, u.id));
+    return { secret, otpauthUrl: otpauthUrl(secret, u.email), account: u.email };
   });
 
-  /** Confirm the authenticator works; returns recovery codes (shown once) and upgrades this session. */
-  app.post("/me/mfa/enable", { preHandler: app.authenticateUser, schema: { tags, body: z.object({ code: z.string().trim() }) } }, async (req) => {
-    const a = auth(req);
-    const [u] = await db.select().from(users).where(eq(users.id, a.userId!));
-    if (!u.totpPendingEnc) throw badRequest("Start the setup again");
+  /** Step 2: a code from the app proves it's set up. Returns recovery codes (shown once) and upgrades this session. */
+  app.post("/me/mfa/enable", { ...mfaLimit, preHandler: app.authenticateUser, schema: { tags, body: z.object({ code: code6 }) } }, async (req) => {
+    const { a, u } = await ownUser(req);
+    if (u.mfaEnabled) throw conflict("Two-step verification is already on");
+    if (!u.totpPendingEnc) throw badRequest("Setup expired. Start again to get a new QR code.");
     const secret = decrypt(u.totpPendingEnc);
-    if (!verifyTotp(secret, req.body.code)) throw badRequest("That code isn't right — check your phone's clock and try again");
-    const codes = newRecoveryCodes();
-    await db.update(users).set({ mfaEnabled: true, totpSecretEnc: encrypt(secret), totpPendingEnc: null, recoveryCodes: codes.map((c) => sha256(c)) }).where(eq(users.id, u.id));
-    if (a.workspaceId) await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "mfa.enabled", target: u.email, ip: req.ip });
-    const tokens = a.sessionId ? await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, sessionId: a.sessionId, authTime: a.authTime, amr: a.amr === "sso" ? "sso" : "pwd+otp" }) : null;
-    return { recoveryCodes: codes, ...(tokens ?? {}) };
+    const step = matchTotp(secret, req.body.code);
+    if (step === null) throw new AppError(400, "invalid_code", "That code isn't right. Check that your phone's time is set automatically, then try the newest code.");
+    const { codes, hashes } = newRecoveryCodeSet();
+    const now = new Date();
+    await db.update(users).set({ mfaEnabled: true, totpSecretEnc: encrypt(secret), totpPendingEnc: null, totpLastStep: step, mfaEnrolledAt: now, recoveryCodes: hashes, recoveryCodesAt: now }).where(eq(users.id, u.id));
+    await auditForUser(u, "mfa.enabled", req.ip);
+    notifyMfa(u, "enabled", ctx(req), req.log);
+    return { recoveryCodes: codes, ...((await upgraded(u, a, req)) ?? {}) };
   });
 
-  app.post("/me/mfa/disable", { preHandler: app.authenticateUser, schema: { tags, body: z.object({ code: z.string().trim() }) } }, async (req, reply) => {
-    const a = auth(req);
-    const [u] = await db.select().from(users).where(eq(users.id, a.userId!));
+  /** Abandon a setup (or a move to a new phone) that wasn't finished. */
+  app.post("/me/mfa/setup/cancel", { preHandler: app.authenticateUser, schema: { tags } }, async (req, reply) => {
+    const { u } = await ownUser(req);
+    await db.update(users).set({ totpPendingEnc: null }).where(eq(users.id, u.id));
+    return reply.status(204).send();
+  });
+
+  /** A new set of recovery codes; the old set stops working. Needs a current authenticator code. */
+  app.post("/me/mfa/recovery-codes", { ...mfaLimit, preHandler: app.authenticateUser, schema: { tags, body: z.object({ code: code6 }) } }, async (req) => {
+    const { u } = await ownUser(req);
+    if (!u.mfaEnabled) throw badRequest("Turn on two-step verification first");
+    const f = await checkSecondFactor(u, req.body.code, { allowRecovery: false });
+    if (!f.ok) throw wrongCode();
+    const { codes, hashes } = newRecoveryCodeSet();
+    const now = new Date();
+    await db.update(users).set({ recoveryCodes: hashes, recoveryCodesAt: now }).where(eq(users.id, u.id));
+    await auditForUser(u, "mfa.recovery_codes_regenerated", req.ip);
+    notifyMfa(u, "recovery_regenerated", ctx(req), req.log);
+    return { recoveryCodes: codes, generatedAt: now.toISOString() };
+  });
+
+  /**
+   * Move to a new phone or authenticator app, step 1. A code from the current app, or a recovery
+   * code if the phone is lost, returns a new secret to scan. Nothing changes until step 2.
+   */
+  app.post("/me/mfa/change", { ...mfaLimit, preHandler: app.authenticateUser, schema: { tags, body: z.object({ code: anyCode }) } }, async (req) => {
+    const { u } = await ownUser(req);
+    if (!u.mfaEnabled) throw badRequest("Turn on two-step verification first");
+    const f = await checkSecondFactor(u, req.body.code);
+    if (!f.ok) throw wrongCode();
+    if (f.method === "recovery") notifyMfa(u, "recovery_used", { ...ctx(req), remaining: f.remaining }, req.log);
+    const secret = newTotpSecret();
+    await db.update(users).set({ totpPendingEnc: encrypt(secret) }).where(eq(users.id, u.id));
+    return { secret, otpauthUrl: otpauthUrl(secret, u.email), account: u.email };
+  });
+
+  /** Step 2: a code from the NEW app swaps it in, replaces the recovery codes and signs out other devices. */
+  app.post("/me/mfa/change/confirm", { ...mfaLimit, preHandler: app.authenticateUser, schema: { tags, body: z.object({ code: code6 }) } }, async (req) => {
+    const { a, u } = await ownUser(req);
+    if (!u.mfaEnabled || !u.totpPendingEnc) throw badRequest("This change expired. Start again.");
+    const secret = decrypt(u.totpPendingEnc);
+    const step = matchTotp(secret, req.body.code);
+    if (step === null) throw new AppError(400, "invalid_code", "That code isn't right. Use the code from the NEW app you just added.");
+    const { codes, hashes } = newRecoveryCodeSet();
+    const now = new Date();
+    await db.update(users).set({ totpSecretEnc: encrypt(secret), totpPendingEnc: null, totpLastStep: step, mfaEnrolledAt: now, recoveryCodes: hashes, recoveryCodesAt: now }).where(eq(users.id, u.id));
+    const others = await revokeAllSessions(u.id);
+    const tokens = await issueTokens(u.id, req.headers["user-agent"], { ip: req.ip, sessionId: a.sessionId, authTime: a.authTime, amr: a.amr?.startsWith("sso") ? "sso+otp" : "pwd+otp" });
+    await auditForUser(u, "mfa.authenticator_changed", req.ip);
+    notifyMfa(u, "authenticator_changed", ctx(req), req.log);
+    return { recoveryCodes: codes, ...tokens, signedOutSessions: Math.max(0, others - 1) };
+  });
+
+  /** Turn it off with a current code or a recovery code. Refused while a workspace requires it. */
+  app.post("/me/mfa/disable", { ...mfaLimit, preHandler: app.authenticateUser, schema: { tags, body: z.object({ code: anyCode }) } }, async (req, reply) => {
+    const { u } = await ownUser(req);
     if (!u.mfaEnabled) return reply.status(204).send();
-    if (!(await checkSecondFactor(u, req.body.code))) throw badRequest("That code isn't right");
-    await db.update(users).set({ mfaEnabled: false, totpSecretEnc: null, recoveryCodes: [] }).where(eq(users.id, u.id));
-    if (a.workspaceId) await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "mfa.disabled", target: u.email, ip: req.ip });
+    const ms = await db.select({ workspaceId: memberships.workspaceId, name: workspaces.name }).from(memberships).innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId)).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
+    for (const m of ms) if ((await securityPolicy(m.workspaceId)).mfa) throw badRequest(`${m.name} requires two-step verification, so it can't be turned off. Use “Move to a new phone” to change apps.`);
+    const f = await checkSecondFactor(u, req.body.code);
+    if (!f.ok) throw wrongCode();
+    await db.update(users).set({ mfaEnabled: false, totpSecretEnc: null, totpPendingEnc: null, totpLastStep: null, mfaEnrolledAt: null, recoveryCodes: [], recoveryCodesAt: null }).where(eq(users.id, u.id));
+    await auditForUser(u, "mfa.disabled", req.ip);
+    notifyMfa(u, "disabled", ctx(req), req.log);
     return reply.status(204).send();
   });
 

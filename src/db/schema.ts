@@ -50,6 +50,11 @@ export const users = pgTable("users", {
   totpSecretEnc: text("totp_secret_enc"),
   totpPendingEnc: text("totp_pending_enc"),
   recoveryCodes: text("recovery_codes").array().notNull().default(sql`'{}'::text[]`),
+  /** The last TOTP time step accepted, so a code can't be used twice (replay protection). */
+  totpLastStep: integer("totp_last_step"),
+  mfaEnrolledAt: ts("mfa_enrolled_at"),
+  /** When the current set of recovery codes was created. */
+  recoveryCodesAt: ts("recovery_codes_at"),
   lastActiveAt: ts("last_active_at"),
   /** Null until the person clicks the link emailed to them; they can't sign in before that. */
   emailVerifiedAt: ts("email_verified_at"),
