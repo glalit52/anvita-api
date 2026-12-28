@@ -12,8 +12,10 @@ beforeAll(async () => (ctx = await setup()));
 afterAll(async () => ctx.app.close());
 
 const step = (offset = 0) => Date.now() + offset * 30_000;
-const mfa = (mfaToken: string, code: string) => ctx.app.inject({ method: "POST", url: "/v1/auth/mfa", remoteAddress: "10.9.9.9", payload: { mfaToken, code } });
-const login = (email: string) => ctx.app.inject({ method: "POST", url: "/v1/auth/login", remoteAddress: "10.9.9.8", payload: { email, password: "correct-horse-battery" } });
+// Each call from its own address, so the suite stays under the sign-in rate limit.
+const ip = () => `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
+const mfa = (mfaToken: string, code: string) => ctx.app.inject({ method: "POST", url: "/v1/auth/mfa", remoteAddress: ip(), payload: { mfaToken, code } });
+const login = (email: string) => ctx.app.inject({ method: "POST", url: "/v1/auth/login", remoteAddress: ip(), payload: { email, password: "correct-horse-battery" } });
 
 /** Turns two-step on for a fresh account; returns the secret, codes and an upgraded client. */
 async function enrolled() {
@@ -149,7 +151,7 @@ describe("two-step verification", () => {
     const inv = await client(ctx.app, owner).post("/v1/members", { name: "Two Step", email: s.email, role: "member" });
     expect(inv.status).toBe(201);
     const tokenFromInvite = inv.body.inviteLink.split("/invite/")[1];
-    const r = (await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", remoteAddress: "10.9.9.7", payload: { token: tokenFromInvite, password: "correct-horse-battery" } })).json();
+    const r = (await ctx.app.inject({ method: "POST", url: "/v1/auth/accept-invite", remoteAddress: ip(), payload: { token: tokenFromInvite, password: "correct-horse-battery" } })).json();
     expect(r).toMatchObject({ mfaRequired: true, workspaceId: owner.workspaceId });
     expect(r.accessToken).toBeUndefined();
     const ok = (await mfa(r.mfaToken, totpCode(secret, step(1)))).json();
