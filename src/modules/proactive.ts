@@ -1,3 +1,4 @@
+import { assertFlag, flagOn } from "../services/controls.js";
 import { and, desc, eq } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -26,12 +27,15 @@ const serialize = (s: typeof automationSuggestions.$inferSelect) => ({
 export const proactiveRoutes: FastifyPluginAsyncZod = async (app) => {
   const tags = ["proactive"];
 
-  app.get("/suggestions", { preHandler: app.authorize("workspace:read"), schema: { tags } }, async (req) => ({
+  app.get("/suggestions", { preHandler: app.authorize("workspace:read"), schema: { tags } }, async (req) => (!(await flagOn(auth(req).workspaceId, "proactive_suggestions")) ? { data: [] } : {
     data: (await db.select().from(automationSuggestions).where(and(eq(automationSuggestions.workspaceId, auth(req).workspaceId), eq(automationSuggestions.status, "open"))).orderBy(desc(automationSuggestions.occurrences)).limit(10)).map(serialize),
   }));
 
   /** Look for new patterns now (also runs daily for every workspace). */
-  app.post("/suggestions/refresh", { preHandler: app.authorize("workers:write"), config: { rateLimit: { max: 6, timeWindow: "1 minute" } }, schema: { tags } }, async (req) => ({ created: await mineWorkspace(auth(req).workspaceId) }));
+  app.post("/suggestions/refresh", { preHandler: app.authorize("workers:write"), config: { rateLimit: { max: 6, timeWindow: "1 minute" } }, schema: { tags } }, async (req) => {
+    await assertFlag(auth(req).workspaceId, "proactive_suggestions", "Suggestions");
+    return { created: await mineWorkspace(auth(req).workspaceId) };
+  });
 
   app.post("/suggestions/:id/:action", { preHandler: app.authorize("workers:write"), schema: { tags, params: z.object({ id: z.string(), action: z.enum(["accept", "dismiss"]) }) } }, async (req) => {
     const a = auth(req);

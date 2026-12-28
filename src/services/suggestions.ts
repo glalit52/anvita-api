@@ -148,6 +148,7 @@ export async function mineAllWorkspaces(): Promise<number> {
   const since = new Date(Date.now() - 2 * 86_400_000);
   const active = await db.selectDistinct({ id: messages.workspaceId }).from(messages).innerJoin(workspaces, eq(workspaces.id, messages.workspaceId)).where(and(gte(messages.createdAt, since), eq(messages.role, "user"), eq(workspaces.status, "active")));
   let n = 0;
-  for (const w of active) n += await mineWorkspace(w.id).catch(() => 0);
+  const { flagOn } = await import("./controls.js");
+  for (const w of active) if (await flagOn(w.id, "proactive_suggestions")) n += await mineWorkspace(w.id).catch(() => 0);
   return n;
 }
