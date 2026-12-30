@@ -681,6 +681,9 @@ export const subscriptions = pgTable("subscriptions", {
   pendingPlan: text("pending_plan"),
   /** The checkout it waits on: "stripe:<checkout session>" or "razorpay:<subscription>". */
   pendingRef: text("pending_ref"),
+  /** A downgrade (lower plan, or yearly → monthly) that starts when the paid period ends. */
+  scheduledPlan: text("scheduled_plan"),
+  scheduledInterval: text("scheduled_interval").$type<"month" | "year">(),
   updatedAt: updatedAt(),
 }, (t) => [index("subscriptions_provider_ref_idx").on(t.provider, t.providerRef)]);
 
