@@ -147,13 +147,15 @@ describe("single sign-on", () => {
 
     /** Start sign-in, answer the token request with an ID token built from `claims`, return the callback's redirect. */
     const signIn = async (claims: Record<string, unknown>, opts: { tenantPath?: string; iss?: string } = {}) => {
-      const start = await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/microsoft/start?redirect=/workers" });
+      // Each attempt from its own address, to stay under the sign-in rate limit.
+      const remoteAddress = `10.77.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
+      const start = await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/microsoft/start?redirect=/workers", remoteAddress });
       const auth = new URL(String(start.headers.location));
       expect(auth.pathname).toBe(`/${opts.tenantPath ?? "common"}/oauth2/v2.0/authorize`);
       const tid = String(claims.tid);
       const tok = await new SignJWT({ nonce: auth.searchParams.get("nonce"), name: "Ravi Kumar", ...claims }).setProtectedHeader({ alg: "RS256", kid: "m1" }).setIssuer(opts.iss ?? `https://login.microsoftonline.com/${tid}/v2.0`).setAudience("mid").setSubject("s").setIssuedAt().setExpirationTime("5m").sign(privateKey);
       ms().intercept({ path: `/${opts.tenantPath ?? "common"}/oauth2/v2.0/token`, method: "POST" }).reply(200, { id_token: tok }, json);
-      const cb = await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/microsoft/callback?code=c&state=${encodeURIComponent(auth.searchParams.get("state")!)}` });
+      const cb = await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/microsoft/callback?code=c&state=${encodeURIComponent(auth.searchParams.get("state")!)}`, remoteAddress });
       return new URL(String(cb.headers.location));
     };
     const signedIn = (u: URL) => u.pathname === "/auth/callback" && new URLSearchParams(u.hash.slice(1)).has("access_token");
@@ -196,5 +198,13 @@ describe("single sign-on", () => {
     // Not linked and no email: refused with a clear message.
     expect((await signIn({ tid: T_ACME, oid: "ffff" }, { tenantPath: T_ACME })).searchParams.get("sso_error")).toMatch(/didn't share an email/);
     delete process.env.MICROSOFT_LOGIN_TENANT;
+
+    // An organization's admin approving the connectors app for everyone lands on a plain page.
+    const ok = await ctx.app.inject({ method: "GET", url: `/v1/oauth/callback?admin_consent=True&tenant=${T_ACME}` });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toContain("Medha is approved for your organization");
+    const no = await ctx.app.inject({ method: "GET", url: "/v1/oauth/callback?error=access_denied&error_description=%3Cscript%3Ex%3C%2Fscript%3E" });
+    expect(no.body).toContain("Medha wasn't approved");
+    expect(no.body).not.toContain("<script>");
   });
 });
