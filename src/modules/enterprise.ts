@@ -9,7 +9,7 @@ import { db, withoutTenant } from "../db/client.js";
 import { memberships, refreshTokens, ssoConfigs, users, workspaces } from "../db/schema.js";
 import { sha256 } from "../lib/crypto.js";
 import { dnsTxt } from "../lib/dns-txt.js";
-import { AppError, badRequest, conflict } from "../lib/errors.js";
+import { AppError, badRequest } from "../lib/errors.js";
 import { newId, randomString } from "../lib/ids.js";
 import { assertPublicUrl } from "../lib/net.js";
 import { auth } from "../plugins/auth.js";
@@ -34,10 +34,17 @@ async function domainToken(workspaceId: string) {
   return (await ssoConfigFor(workspaceId))!.domainToken!;
 }
 
-function serializeSso(c: SsoConfig | null, workspaceId: string) {
+async function serializeSso(c: SsoConfig | null, workspaceId: string) {
   const verified = new Set(c?.verifiedDomains ?? []);
+  // Listed but not yet proven here: say whether another workspace currently holds it (outside the tenant scope).
+  const pending = (c?.domains ?? []).filter((d) => !verified.has(d));
+  const elsewhere = new Set(
+    pending.length
+      ? (await withoutTenant(() => db.select({ d: ssoConfigs.verifiedDomains }).from(ssoConfigs).where(and(ne(ssoConfigs.workspaceId, workspaceId), arrayOverlaps(ssoConfigs.verifiedDomains, pending))))).flatMap((r) => r.d)
+      : [],
+  );
   return {
-    domainStatus: (c?.domains ?? []).map((d) => ({ domain: d, verified: verified.has(d), record: { type: "TXT", name: `${TXT_HOST}.${d}`, value: c?.domainToken ? txtValue(c.domainToken) : null } })),
+    domainStatus: (c?.domains ?? []).map((d) => ({ domain: d, verified: verified.has(d), verifiedElsewhere: !verified.has(d) && elsewhere.has(d), record: { type: "TXT", name: `${TXT_HOST}.${d}`, value: c?.domainToken ? txtValue(c.domainToken) : null } })),
     verifiedDomains: c?.verifiedDomains ?? [],
     enabled: c?.enabled ?? false,
     entryPoint: c?.entryPoint ?? null,
@@ -133,7 +140,7 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get("/workspace/sso", { preHandler: app.authorize("workspace:manage"), schema: { tags } }, async (req) => {
     const a = auth(req);
     await domainToken(a.workspaceId);
-    return serializeSso(await ssoConfigFor(a.workspaceId), a.workspaceId);
+    return await serializeSso(await ssoConfigFor(a.workspaceId), a.workspaceId);
   });
 
   /** Prove a listed domain: its _medha-verification TXT record (or a TXT on the domain itself) holds this workspace's value. */
@@ -143,7 +150,7 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
     const cfg = await ssoConfigFor(a.workspaceId);
     if (!cfg?.domains.includes(domain)) throw badRequest(`Add ${domain} to the email domains and save first`);
     const expected = txtValue(await domainToken(a.workspaceId));
-    if (cfg.verifiedDomains.includes(domain)) return serializeSso(cfg, a.workspaceId);
+    if (cfg.verifiedDomains.includes(domain)) return await serializeSso(cfg, a.workspaceId);
     const found = [...(await dnsTxt.lookup(`${TXT_HOST}.${domain}`)), ...(await dnsTxt.lookup(domain))].map((r) => r.trim());
     if (!found.includes(expected)) {
       throw badRequest(`No matching TXT record yet. Add a TXT record named ${TXT_HOST}.${domain} with the value ${expected}. DNS changes usually show within minutes, but can take up to 48 hours.`);
@@ -158,7 +165,7 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
     }
     const [row] = await db.update(ssoConfigs).set({ verifiedDomains: sql`array_append(array_remove(${ssoConfigs.verifiedDomains}, ${domain}), ${domain})`, updatedAt: new Date() }).where(eq(ssoConfigs.workspaceId, a.workspaceId)).returning();
     await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "sso.domain_verified", target: domain, ip: req.ip });
-    return serializeSso(row, a.workspaceId);
+    return await serializeSso(row, a.workspaceId);
   });
 
   app.put(
@@ -188,12 +195,8 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
       const idpCert = b.idpCert === undefined ? cur?.idpCert ?? null : b.idpCert ? normaliseCerts(b.idpCert).join("\n") : null;
       const domains = b.domains ?? cur?.domains ?? [];
       for (const d of domains) if (CONSUMER.has(d)) throw badRequest(`${d} is a public email domain and can't be routed to your IdP`);
-      // Listing a domain claims nothing: only one verified elsewhere blocks it (so nobody can squat one).
-      if (domains.length) {
-        // Other workspaces' rows sit behind row-level security: look outside the request's tenant scope.
-        const [taken] = await withoutTenant(() => db.select({ ws: ssoConfigs.workspaceId }).from(ssoConfigs).where(and(ne(ssoConfigs.workspaceId, a.workspaceId), arrayOverlaps(ssoConfigs.verifiedDomains, domains))));
-        if (taken) throw conflict("One of these domains is already verified by another workspace");
-      }
+      // Listing a domain claims nothing (only a live DNS record does), so nobody can squat one, and a
+      // company that controls a domain another workspace verified earlier can still list it and move it here.
       // Removing a domain drops its verification.
       const verifiedDomains = (cur?.verifiedDomains ?? []).filter((d) => domains.includes(d));
       const next = { verifiedDomains, enabled: b.enabled ?? cur?.enabled ?? false, entryPoint: b.entryPoint === undefined ? cur?.entryPoint ?? null : b.entryPoint, idpIssuer: b.idpIssuer === undefined ? cur?.idpIssuer ?? null : b.idpIssuer, idpCert, domains, enforced: b.enforced ?? cur?.enforced ?? false, allowJit: b.allowJit ?? cur?.allowJit ?? true, defaultRole: (b.defaultRole ?? cur?.defaultRole ?? "member") as Role, updatedAt: new Date() };
@@ -201,7 +204,7 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
       if (next.enforced && (!next.enabled || !verifiedDomains.length)) throw badRequest("Requiring SSO needs SSO turned on and at least one verified domain");
       const [row] = await db.insert(ssoConfigs).values({ workspaceId: a.workspaceId, ...next }).onConflictDoUpdate({ target: ssoConfigs.workspaceId, set: next }).returning();
       await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "sso.updated", target: `SAML ${row.enabled ? "on" : "off"}${row.enforced ? " (enforced)" : ""}`, ip: req.ip, payload: { domains: row.domains } });
-      return serializeSso(row, a.workspaceId);
+      return await serializeSso(row, a.workspaceId);
     },
   );
 
