@@ -112,18 +112,39 @@ Okta only lets people sign in to apps they are assigned to.
 
 | Medha field | What to enter |
 |---|---|
-| **Email domains** | Your company's email domains, separated by commas, for example `company.com, company.in`. People who type an email at these domains on Medha's sign-in page get a **Continue with SSO** button. Only enter domains your company owns. Public ones like `gmail.com` are refused, and a domain can belong to one Medha workspace only. |
+| **Email domains** | Your company's email domains, separated by commas, for example `company.com, company.in`. Okta can only sign in addresses at these domains. Public ones like `gmail.com` are refused. You prove each one in the next step. |
 | **Role for new people** | The role a person gets when Medha creates their account: Admin, Builder, **Member** (default) or Viewer. |
 | **Create accounts on first sign-in** | **On** (default): anyone Okta lets in gets a Medha account the first time. **Off**: only people you invited in Medha, or that SCIM created, can sign in. |
 
 4. Click **Save & turn on**.
 
-**Why add email domains:** with no domains, SAML still works, but Medha can't vouch for the email
-addresses. People who already have a Medha account elsewhere can't use it, and new people may have
-to confirm their email first. With domains set, Okta's word is enough for addresses at those domains,
-and Medha refuses any address outside them.
+### 1.5 Prove you own each email domain
 
-### 1.5 Test it
+Medha only trusts a domain your company has proven it owns, with a DNS record. Until a domain is
+verified:
+
+- the sign-in page doesn't offer **Continue with SSO** for it;
+- **Require SSO** can't be turned on for it;
+- people who already have a Medha account at that domain can't sign in through Okta unless they're
+  already members of your workspace, and new people may have to confirm their email first.
+
+This stops another Medha workspace from claiming your company's domain.
+
+1. In Medha, under the domains, each one shows **Not verified** with two values to copy:
+   - **TXT record name (host):** `_medha-verification.company.com`
+   - **TXT record value:** `medha-verification=…`, the same value for all of your workspace's domains
+2. At your DNS provider (GoDaddy, Cloudflare, Route 53, Google Domains and so on), add a **TXT**
+   record with that name and value. Some providers want only the part before your domain in the
+   name field, `_medha-verification`. If your provider can't add that name, a TXT record with the
+   same value on the domain itself (`@`) works too.
+3. Back in Medha, click **Verify** next to the domain. It changes to **Verified**.
+
+DNS changes usually show within minutes, but can take up to 48 hours. Leave the record in place.
+
+If another Medha workspace verified the domain earlier, verifying it in yours moves it to yours
+(your DNS now shows your value), and that workspace's **Require SSO** for it switches off.
+
+### 1.6 Test it
 
 1. In Medha, click **Test sign-in**. A new tab goes to Okta and back into Medha.
 2. Also try both ways people will really sign in:
@@ -132,16 +153,16 @@ and Medha refuses any address outside them.
    - **From Okta:** click the **Medha** tile on the Okta dashboard. You land on Medha's Home page.
 3. In Medha, **Settings → Audit log** shows each sign-in as `auth.saml_login`.
 
-### 1.6 Require SSO (optional)
+### 1.7 Require SSO (optional)
 
-Once sign-in works for everyone, turn on **Require SSO** in Medha. People with your email domains then
-can't sign in with a Medha password; Medha sends them to Okta instead. This needs SAML on and at
-least one email domain.
+Once sign-in works for everyone, turn on **Require SSO** in Medha. People with your verified email
+domains then can't sign in with a Medha password; Medha sends them to Okta instead. This needs SAML
+on and at least one verified domain.
 
 Keep at least one workspace **Owner** who can still sign in if Okta has a problem. Turning off
 **Require SSO** in Medha lets passwords work again straight away.
 
-### 1.7 When Okta's certificate changes
+### 1.8 When Okta's certificate changes
 
 Okta's SAML signing certificate lasts several years. To replace it without downtime:
 
@@ -308,10 +329,12 @@ deactivated.
 | *SAML single sign-on is available on the Business plan* | Upgrade in **Settings → Billing**. The same applies to SCIM. |
 | *Add the IdP sign-on URL and certificate before enabling SSO* | Paste Okta's Metadata URL and click **Read** (section 1.4). |
 | *The IdP certificate isn't a valid X.509 certificate* | Paste the whole certificate, including the `BEGIN` and `END` lines, or use **Read**. |
-| *The IdP certificate expired on …* | Generate a new certificate in Okta (section 1.7). |
+| *The IdP certificate expired on …* | Generate a new certificate in Okta (section 1.8). |
 | *… is a public email domain and can't be routed to your IdP* | Remove `gmail.com`, `outlook.com` and the like. |
-| *One of these domains is already claimed by another workspace* | Another Medha workspace uses that domain. Remove it there first, or ask Medha support. |
-| *Enforcing SSO needs SSO enabled and at least one domain* | Turn SAML on and add an email domain before **Require SSO**. |
+| *One of these domains is already verified by another workspace* | Another Medha workspace proved that domain. Add your TXT record (section 1.5), then list the domain and click **Verify**: it moves to your workspace. |
+| *No matching TXT record yet* | The record isn't visible yet, or its name or value differs. Check both against Medha's copy buttons, wait a few minutes and click **Verify** again. |
+| *Add … to the email domains and save first* | Type the domain under **Email domains** and click **Save** before verifying. |
+| *Requiring SSO needs SSO turned on and at least one verified domain* | Turn SAML on and verify a domain (section 1.5) before **Require SSO**. |
 
 **Signing in**
 
@@ -324,11 +347,11 @@ deactivated.
 | Medha: *The identity provider didn't send an email address* | Set **Name ID format** to EmailAddress and add the `email` attribute (section 1.2). |
 | Medha: *… isn't in a domain this workspace accepts* | The person's Okta email isn't in Medha's **Email domains**. Add the domain, or fix their email in Okta. |
 | Medha: *You haven't been given access to this workspace yet* | **Create accounts on first sign-in** is off. Invite the person in Medha, or provision them with SCIM. |
-| Medha: *This account isn't a member of the workspace* | The person already has a Medha account and their domain isn't in **Email domains**. Add the domain, or invite them. |
+| Medha: *This account isn't a member of the workspace* | The person already has a Medha account and their domain isn't verified. Verify it (section 1.5), or invite them. |
 | Medha: *Your access to this workspace was removed by your administrator* | SCIM suspended the person (they show as **Suspended** in **Settings → Members**). Assign them to the Medha app in Okta again. |
 | Medha: *This sign-in response was already used* | The browser resent an old sign-in, for example after pressing Back. Start again from Okta or Medha. |
 | Medha: *Single sign-on isn't enabled for this workspace* | Click **Save & turn on** in Medha. |
-| Medha asks the person to confirm their email | Their domain isn't in **Email domains**. Add it so Medha trusts Okta for it. |
+| Medha asks the person to confirm their email | Their domain isn't verified. Verify it (section 1.5) so Medha trusts Okta for it. |
 
 **SCIM**
 
