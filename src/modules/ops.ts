@@ -18,7 +18,7 @@ import { getBalance, grant, usageByDay } from "../services/credits.js";
 import { publish } from "../services/events.js";
 import { serializeInbox, serializeMessage } from "../services/serializers.js";
 import { FEATURE_LABEL, periodPrice, PLANS, usage } from "../services/plans.js";
-import { cancelSubscription, getSubscription, resumeSubscription, subscribe } from "../services/subscriptions.js";
+import { cancelSubscription, getSubscription, quotePlanChange, resumeSubscription, subscribe, undoScheduledChange } from "../services/subscriptions.js";
 import { billingProfile, GSTIN_RE, invoicePdf, listInvoices, serializeInvoice } from "../services/invoices.js";
 
 export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
@@ -95,6 +95,8 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     trialEndsAt: s.trialEndsAt?.toISOString() ?? null,
     cancelAtPeriodEnd: s.cancelAtPeriodEnd,
     pendingPlan: s.pendingPlan,
+    scheduledPlan: s.scheduledPlan,
+    scheduledInterval: s.scheduledInterval,
     /** Paid one period at a time (no automatic renewal): the customer renews from the billing page. */
     prepaid: (s.provider === "razorpay" || s.provider === "stripe") && !s.providerRef && s.status !== "trialing",
   });
@@ -128,6 +130,13 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
   });
 
   app.post("/billing/subscription/cancel", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => serializeSub(await cancelSubscription(auth(req).workspaceId, auth(req).userName)));
+  /** What choosing a plan would do now: start now or at period end, the credit for unused time and the amount charged. */
+  app.get("/billing/quote", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], querystring: z.object({ plan: z.enum(["starter", "growth", "business", "enterprise"]), interval: z.enum(["month", "year"]).default("month") }) } }, async (req) => {
+    const q = await quotePlanChange(auth(req).workspaceId, req.query.plan, req.query.interval);
+    return { kind: q.kind, plan: q.plan, interval: q.interval, subtotal: q.subtotal, credit: q.credit, due: q.due, total: q.total, startsAt: q.startsAt.toISOString() };
+  });
+  /** Keep the current plan: drop a scheduled downgrade. */
+  app.delete("/billing/scheduled-change", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => serializeSub(await undoScheduledChange(auth(req).workspaceId, auth(req).userName)));
   app.post("/billing/subscription/resume", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => serializeSub(await resumeSubscription(auth(req).workspaceId, auth(req).userName)));
 
   app.get("/billing/invoices", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => ({ data: (await listInvoices(auth(req).workspaceId)).map(serializeInvoice) }));

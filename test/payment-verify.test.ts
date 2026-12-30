@@ -243,4 +243,64 @@ describe("payment verification without webhooks", () => {
     await billingCycle();
     expect((await api.get("/v1/billing/plans")).body.subscription).toMatchObject({ plan: "starter", status: "active" });
   });
+
+  it("plan changes: upgrades start now with credit for unused time; downgrades wait for the period end and can be undone", async () => {
+    rzp().intercept({ path: "/v1/plans", method: "POST" }).reply(401, { error: "Unauthorized" }, json).persist();
+    const orders = new Map<string, { amount: number; currency: string; notes: Record<string, string> }>();
+    let n = 0;
+    rzp().intercept({ path: "/v1/orders", method: "POST" }).reply((o) => {
+      const id = `order_pc${++n}`;
+      orders.set(id, JSON.parse(String(o.body)));
+      return { statusCode: 200, data: { id }, responseOptions: json };
+    }).persist();
+    const pay = async (api: ReturnType<typeof client>, orderId: string) => {
+      const o = orders.get(orderId)!;
+      rzp().intercept({ path: `/v1/orders/${orderId}`, method: "GET" }).reply(200, { id: orderId, ...o, status: "paid", created_at: Math.floor(Date.now() / 1000) }, json);
+      rzp().intercept({ path: `/v1/payments/pay_${orderId}`, method: "GET" }).reply(200, { id: `pay_${orderId}`, order_id: orderId, status: "captured", amount: o.amount, currency: "INR" }, json);
+      return (await api.post("/v1/billing/razorpay/plan/verify", { orderId, paymentId: `pay_${orderId}`, signature: hmacSha256("rzp_secret", `${orderId}|pay_${orderId}`) })).body;
+    };
+    const s = await signup(ctx.app);
+    const api = client(ctx.app, s);
+    const plans = async () => (await api.get("/v1/billing/plans")).body.subscription;
+
+    // From the trial: a new purchase at full price.
+    expect((await api.get("/v1/billing/quote?plan=growth&interval=month")).body).toMatchObject({ kind: "new", credit: 0, subtotal: planById.growth.price });
+    const c1 = (await api.post("/v1/billing/subscribe", { plan: "growth", interval: "month", provider: "razorpay" })).body;
+    expect((await pay(api, c1.orderId)).subscription).toMatchObject({ plan: "growth", status: "active", prepaid: true });
+
+    // Upgrade: starts now, the unused Growth month comes off the price, and the invoice says so.
+    const q = (await api.get("/v1/billing/quote?plan=business&interval=month")).body;
+    expect(q.kind).toBe("upgrade");
+    expect(q.credit).toBeGreaterThan(planById.growth.price! - 10);
+    expect(q.due).toBe(planById.business.price! - q.credit);
+    const c2 = (await api.post("/v1/billing/subscribe", { plan: "business", interval: "month", provider: "razorpay" })).body;
+    expect(orders.get(c2.orderId)!.notes).toMatchObject({ plan: "business", from: "growth" });
+    expect(c2.amount).toBeLessThan(Math.round(planById.business.price! * 1.18 * 100));
+    expect((await pay(api, c2.orderId)).subscription).toMatchObject({ plan: "business", status: "active" });
+    const inv = (await api.get("/v1/billing/invoices")).body.data.find((i: { description: string }) => i.description.includes("Business"));
+    expect(inv.description).toContain("unused time on Growth");
+    expect(inv.subtotal).toBe(planById.business.price! - Number(orders.get(c2.orderId)!.notes.credit));
+
+    // Downgrade: scheduled for the period end, nothing charged, undoable.
+    expect((await api.get("/v1/billing/quote?plan=growth&interval=month")).body.kind).toBe("downgrade");
+    const ordersBefore = orders.size;
+    expect((await api.post("/v1/billing/subscribe", { plan: "growth", interval: "month", provider: "razorpay" })).body).toMatchObject({ mode: "scheduled" });
+    expect(orders.size).toBe(ordersBefore);
+    expect(await plans()).toMatchObject({ plan: "business", scheduledPlan: "growth", scheduledInterval: "month" });
+    expect((await api.del("/v1/billing/scheduled-change")).body).toMatchObject({ plan: "business", scheduledPlan: null });
+    await api.post("/v1/billing/subscribe", { plan: "growth", interval: "month", provider: "razorpay" });
+    // Choosing the current prepaid plan again is a renewal.
+    expect((await api.get("/v1/billing/quote?plan=business&interval=month")).body.kind).toBe("renew");
+
+    // The period ends: the workspace moves to Growth and has the grace period to pay for it.
+    await db.update(subscriptions).set({ currentPeriodEnd: new Date(Date.now() - 60_000) }).where(eq(subscriptions.workspaceId, s.workspaceId));
+    await billingCycle();
+    expect(await plans()).toMatchObject({ plan: "growth", status: "past_due", prepaid: true, scheduledPlan: null });
+    expect((await api.get("/v1/billing/quote?plan=growth&interval=month")).body).toMatchObject({ kind: "new", credit: 0 });
+    const c3 = (await api.post("/v1/billing/subscribe", { plan: "growth", interval: "month", provider: "razorpay" })).body;
+    expect((await pay(api, c3.orderId)).subscription).toMatchObject({ plan: "growth", status: "active" });
+
+    // Monthly → yearly is an upgrade with credit.
+    expect((await api.get("/v1/billing/quote?plan=growth&interval=year")).body).toMatchObject({ kind: "upgrade" });
+  });
 });

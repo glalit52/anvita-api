@@ -272,6 +272,14 @@ export const TOOLS: ToolDef[] = [
   readTool({ name: "intercom_conversations_search", action: "intercom.conversations.search", appId: "intercom", label: "Searched Intercom conversations", description: "List Intercom conversations by state.", properties: { state: { type: "string", enum: ["open", "closed", "snoozed"] } }, summary: (o) => `${o.total ?? 0} conversations` }),
   readTool({ name: "mailchimp_campaigns", action: "mailchimp.campaigns.list", appId: "mailchimp", label: "Fetched Mailchimp campaigns", description: "Recent Mailchimp campaigns with open and click rates.", properties: {}, summary: (o) => `${n(o.campaigns)} campaigns` }),
   readTool({ name: "notion_search", action: "notion.search", appId: "notion", label: "Searched Notion", description: "Search Notion pages and databases shared with Medha.", properties: { query: str("Words to find") }, required: ["query"], summary: (o) => `${n(o.results)} pages` }),
+  readTool({
+    name: "github_repos_list", action: "github.repos.list", appId: "github", label: "Listed GitHub repositories",
+    description: "List the GitHub repositories the connected account can access (its own, collaborations and its organisations'), newest activity first, with counts: total, owned, private, public and per owner. Pass owner to list one organisation's or user's repositories.",
+    properties: { owner: str("Optional organisation or user name"), limit: { type: "integer", minimum: 1, maximum: 300, description: "How many repositories to list in detail (default 100); counts always cover all" } },
+    required: [], summary: (o) => `${o.total ?? 0} repositories`,
+  }),
+  readTool({ name: "github_repo_get", action: "github.repos.get", appId: "github", label: "Looked up a GitHub repository", description: "Details of one repository: description, language, default branch, stars, open issues, last push.", properties: { repo: str("Repository as owner/name") }, required: ["repo"], summary: (o) => String(o.name ?? "") }),
+  readTool({ name: "github_commits_list", action: "github.commits.list", appId: "github", label: "Listed GitHub commits", description: "Recent commits of a repository (default branch unless branch is given), newest first.", properties: { repo: str("Repository as owner/name"), branch: str("Optional branch name"), limit: { type: "integer", minimum: 1, maximum: 100 } }, required: ["repo"], summary: (o) => `${n(o.commits)} commits` }),
   readTool({ name: "github_issues_search", action: "github.issues.search", appId: "github", label: "Searched GitHub", description: "Search GitHub issues and PRs (GitHub search syntax, e.g. 'repo:org/app is:open label:bug').", properties: { query: str("Search query") }, required: ["query"], summary: (o) => `${o.total ?? 0} results` }),
   readTool({
     name: "github_pr_review_queue", action: "github.pulls.review_queue", appId: "github", label: "Listed GitHub pull requests",
