@@ -67,6 +67,12 @@ const schema = z.object({
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+  /**
+   * How paid plans are charged through Razorpay. "subscription": recurring (needs Razorpay
+   * Subscriptions on the account). "prepaid": a one-time payment per month or year, renewed by the
+   * customer. "auto" (default): recurring when the account supports it, otherwise prepaid.
+   */
+  RAZORPAY_PLAN_BILLING: z.enum(["auto", "subscription", "prepaid"]).default("auto"),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   /** Price of 1,000 credits in the smallest currency unit's major unit (₹100 by default). */

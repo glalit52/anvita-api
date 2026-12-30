@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { handleRazorpaySubscriptionEvent, handleStripeSubscriptionEvent } from "../services/subscriptions.js";
+import { confirmRazorpayPlanOrder, handleRazorpaySubscriptionEvent, handleStripeSubscriptionEvent } from "../services/subscriptions.js";
 import { markPaid, verifyRazorpayWebhook, verifyStripeWebhook } from "../services/payments.js";
 
 /** Payment provider webhooks (public, signature-verified, idempotent). */
@@ -23,7 +23,12 @@ export const billingHookRoutes: FastifyPluginAsync = async (app) => {
     }
     if (body.event === "order.paid" || body.event === "payment.captured") {
       const orderId = body.payload?.order?.entity?.id ?? body.payload?.payment?.entity?.order_id;
-      if (orderId) await markPaid("razorpay", orderId, { razorpayPaymentId: body.payload?.payment?.entity?.id });
+      if (orderId) {
+        const paid = await markPaid("razorpay", orderId, { razorpayPaymentId: body.payload?.payment?.entity?.id });
+        // Not a credit purchase: a prepaid plan order. Confirm it with Razorpay like the checkout does.
+        const ws = (body.payload?.order?.entity as { notes?: { workspaceId?: string; kind?: string } } | undefined)?.notes;
+        if (!paid && ws?.kind === "plan" && ws.workspaceId) await confirmRazorpayPlanOrder(ws.workspaceId, orderId).catch(() => {});
+      }
     }
     return { ok: true };
   });

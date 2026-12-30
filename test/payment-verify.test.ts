@@ -181,4 +181,66 @@ describe("payment verification without webhooks", () => {
     // Nothing is left to check for this workspace.
     expect((await api.post("/v1/billing/reconcile", {})).body.completed).toBe(0);
   });
+
+  it("Razorpay without Subscriptions: plans are prepaid orders, confirmed with Razorpay and renewed by the customer", async () => {
+    // The account refuses the Plans API (Subscriptions not enabled): Medha falls back to a one-time order.
+    rzp().intercept({ path: "/v1/plans", method: "POST" }).reply(401, { error: "Unauthorized" }, json);
+    let order: { amount: number; currency: string; notes: Record<string, string> } = { amount: 0, currency: "", notes: {} };
+    rzp().intercept({ path: "/v1/orders", method: "POST" }).reply((o) => ((order = JSON.parse(String(o.body))), { statusCode: 200, data: { id: "order_pl1" }, responseOptions: json }));
+    const s = await signup(ctx.app);
+    const api = client(ctx.app, s);
+    const c = (await api.post("/v1/billing/subscribe", { plan: "growth", interval: "month", provider: "razorpay" })).body;
+    expect(c).toMatchObject({ mode: "checkout", provider: "razorpay", prepaid: true, orderId: "order_pl1", keyId: expect.any(String) });
+    expect(order.notes).toEqual({ workspaceId: s.workspaceId, plan: "growth", interval: "month", kind: "plan" });
+    expect(order.amount).toBe(c.amount);
+    const orderEntity = (id: string) => ({ id, amount: order.amount, currency: "INR", status: "attempted", notes: order.notes, created_at: Math.floor(Date.now() / 1000) });
+    const before = await credits(api);
+
+    const signature = hmacSha256("rzp_secret", "order_pl1|pay_pl1");
+    expect((await api.post("/v1/billing/razorpay/plan/verify", { orderId: "order_pl1", paymentId: "pay_pl1", signature: "forged" })).status).toBe(400);
+    // Another workspace can't use this workspace's order.
+    rzp().intercept({ path: "/v1/orders/order_pl1", method: "GET" }).reply(200, orderEntity("order_pl1"), json);
+    expect((await client(ctx.app, await signup(ctx.app)).post("/v1/billing/razorpay/plan/verify", { orderId: "order_pl1", paymentId: "pay_pl1", signature })).status).toBe(400);
+
+    // Authorized only: Medha captures it, then activates the plan once.
+    let captured = false;
+    rzp().intercept({ path: "/v1/orders/order_pl1", method: "GET" }).reply(200, orderEntity("order_pl1"), json);
+    rzp().intercept({ path: "/v1/payments/pay_pl1", method: "GET" }).reply(200, { id: "pay_pl1", order_id: "order_pl1", status: "authorized", amount: order.amount, currency: "INR" }, json);
+    rzp().intercept({ path: "/v1/payments/pay_pl1/capture", method: "POST" }).reply(() => ((captured = true), { statusCode: 200, data: { id: "pay_pl1", status: "captured", amount: order.amount, currency: "INR" }, responseOptions: json }));
+    const r = (await api.post("/v1/billing/razorpay/plan/verify", { orderId: "order_pl1", paymentId: "pay_pl1", signature })).body;
+    expect(captured).toBe(true);
+    expect(r).toMatchObject({ kind: "subscription", status: "paid", plan: "growth" });
+    expect(r.subscription).toMatchObject({ plan: "growth", interval: "month", status: "active", provider: "razorpay", prepaid: true, pendingPlan: null });
+    expect(r.balance.creditsTotal).toBe(before + planById.growth.credits);
+    const end1 = new Date(r.subscription.currentPeriodEnd).getTime();
+    expect(end1 - Date.now()).toBeGreaterThan(27 * 86400_000);
+
+    // Confirming the same payment again changes nothing.
+    rzp().intercept({ path: "/v1/orders/order_pl1", method: "GET" }).reply(200, orderEntity("order_pl1"), json);
+    rzp().intercept({ path: "/v1/payments/pay_pl1", method: "GET" }).reply(200, { id: "pay_pl1", order_id: "order_pl1", status: "captured", amount: order.amount, currency: "INR" }, json);
+    expect((await api.post("/v1/billing/razorpay/plan/verify", { orderId: "order_pl1", paymentId: "pay_pl1", signature })).body.status).toBe("paid");
+    expect(await credits(api)).toBe(before + planById.growth.credits);
+    expect((await api.get("/v1/billing/invoices")).body.data).toHaveLength(1);
+
+    // Renewing early (tab closed before the handler ran): the reconciliation pass finds the payment,
+    // and the new month starts where the paid one ends. Medha doesn't retry the Plans API meanwhile.
+    rzp().intercept({ path: "/v1/orders", method: "POST" }).reply(200, { id: "order_pl2" }, json);
+    expect((await api.post("/v1/billing/subscribe", { plan: "growth", interval: "month", provider: "razorpay" })).body).toMatchObject({ prepaid: true, orderId: "order_pl2" });
+    rzp().intercept({ path: "/v1/orders/order_pl2", method: "GET" }).reply(200, orderEntity("order_pl2"), json);
+    rzp().intercept({ path: "/v1/orders/order_pl2/payments", method: "GET" }).reply(200, { items: [{ id: "pay_pl2", order_id: "order_pl2", status: "captured", amount: order.amount, currency: "INR" }] }, json);
+    expect((await api.post("/v1/billing/reconcile", {})).body.completed).toBe(1);
+    const sub = (await api.get("/v1/billing/plans")).body.subscription;
+    expect(new Date(sub.currentPeriodEnd).getTime() - end1).toBeGreaterThan(27 * 86400_000);
+    expect(sub).toMatchObject({ plan: "growth", status: "active", prepaid: true, pendingPlan: null });
+    expect((await api.get("/v1/billing/invoices")).body.data).toHaveLength(2);
+    expect(await credits(api)).toBe(before + 2 * planById.growth.credits);
+
+    // Not renewed: past due after the period, Starter after the 7-day grace.
+    await db.update(subscriptions).set({ currentPeriodEnd: new Date(Date.now() - 60_000) }).where(eq(subscriptions.workspaceId, s.workspaceId));
+    await billingCycle();
+    expect((await api.get("/v1/billing/plans")).body.subscription).toMatchObject({ plan: "growth", status: "past_due" });
+    await db.update(subscriptions).set({ currentPeriodEnd: new Date(Date.now() - 8 * 86400_000) }).where(eq(subscriptions.workspaceId, s.workspaceId));
+    await billingCycle();
+    expect((await api.get("/v1/billing/plans")).body.subscription).toMatchObject({ plan: "starter", status: "active" });
+  });
 });
