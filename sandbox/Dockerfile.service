@@ -1,0 +1,27 @@
+# Medha's code sandbox as a network service (sandbox/server.mjs), for hosts without Docker such
+# as Railway. Build context: the backend folder (it copies the runners from src/sandbox/runtime).
+# Keep the interpreters and libraries in step with sandbox/Dockerfile.
+FROM python:3.12-slim
+
+ARG NODE_MAJOR=22
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl fonts-dejavu-core util-linux procps findutils \
+ && curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - \
+ && apt-get install -y --no-install-recommends nodejs \
+ && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir \
+      pandas==2.2.3 numpy==2.1.3 matplotlib==3.9.2 openpyxl==3.1.5 xlsxwriter==3.2.0 \
+      fpdf2==2.8.1 python-dateutil==2.9.0.post0 pypdf==5.1.0 tabulate==0.9.0
+
+# Warm matplotlib's font cache once so the first chart in each run isn't slow.
+RUN MPLCONFIGDIR=/usr/local/share/mpl python -c "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot" && chmod -R a+rX /usr/local/share/mpl
+ENV MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1 NODE_ENV=production
+
+WORKDIR /srv
+COPY sandbox/server.mjs ./server.mjs
+COPY src/sandbox/runtime/runner.py src/sandbox/runtime/runner.mjs ./runtime/
+# Runs as root only to give each run its own throwaway user id and an empty network namespace;
+# the code itself always runs as that unprivileged user (see server.mjs).
+EXPOSE 7070
+CMD ["node", "server.mjs"]

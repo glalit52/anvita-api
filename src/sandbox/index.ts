@@ -1,5 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
+import net from "node:net";
+import { PassThrough } from "node:stream";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -127,6 +130,127 @@ async function processLaunch(language: SandboxLanguage): Promise<Launch> {
   };
 }
 
+/** What `execute` needs from a running interpreter: a local child process or the sandbox service. */
+interface SandboxChild {
+  stdin: { write(s: string): unknown; destroyed: boolean; on(ev: "error", fn: () => void): unknown };
+  stdout: NodeJS.ReadableStream & { setEncoding(e: BufferEncoding): unknown };
+  stderr: NodeJS.ReadableStream & { setEncoding(e: BufferEncoding): unknown };
+  exitCode: number | null;
+  kill(signal?: NodeJS.Signals): unknown;
+  on(ev: "error", fn: (e: Error) => void): unknown;
+  on(ev: "close", fn: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+}
+
+/**
+ * The sandbox service (sandbox/server.mjs) over the private network: one TCP connection per run.
+ * After a hello line with the token, it relays the runner's stdin/stdout unchanged; stderr arrives
+ * as {"t":"log"} lines and the end as {"t":"exit"}.
+ */
+function remoteChild(language: SandboxLanguage): SandboxChild {
+  if (!config.SANDBOX_URL || !config.SANDBOX_TOKEN) throw new SandboxUnavailableError("The code sandbox service isn't configured (SANDBOX_URL and SANDBOX_TOKEN)");
+  const url = new URL(config.SANDBOX_URL.replace(/^tcp:/, "http:"));
+  const events = new EventEmitter();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const sock = net.connect({ host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port) });
+  sock.setNoDelay(true);
+  let ended = false;
+  const child: SandboxChild = {
+    stdin: {
+      get destroyed() {
+        return sock.destroyed;
+      },
+      write: (s: string) => sock.write(s),
+      on: () => undefined,
+    },
+    stdout,
+    stderr,
+    exitCode: null,
+    kill: () => sock.destroy(),
+    on: (ev: string, fn: (...a: never[]) => void) => events.on(ev, fn as (...a: unknown[]) => void),
+  } as SandboxChild;
+  const end = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (ended) return;
+    ended = true;
+    child.exitCode = code;
+    stdout.end();
+    stderr.end();
+    // Let the last stdout lines reach the parser before "close".
+    setImmediate(() => events.emit("close", code, signal));
+  };
+  let buf = "";
+  sock.setEncoding("utf8");
+  sock.on("data", (d: string) => {
+    buf += d;
+    if (buf.length > MAX_LINE_BYTES + 1024) {
+      stderr.write("Sandbox output too large\n");
+      sock.destroy();
+      return;
+    }
+    let i: number;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (line.startsWith('{"t":"log"')) {
+        try {
+          stderr.write(String((JSON.parse(line) as { d?: unknown }).d ?? ""));
+        } catch {}
+      } else if (line.startsWith('{"t":"exit"')) {
+        try {
+          const m = JSON.parse(line) as { code?: number | null; signal?: NodeJS.Signals | null; error?: string };
+          if (m.error) stderr.write(`${m.error}\n`);
+          end(m.code ?? null, m.signal ?? null);
+        } catch {
+          end(1, null);
+        }
+      } else stdout.write(`${line}\n`);
+    }
+  });
+  let connected = false;
+  sock.on("connect", () => (connected = true));
+  sock.on("error", (e) => {
+    if (!connected) events.emit("error", e);
+  });
+  sock.on("close", () => {
+    if (!ended) {
+      stderr.write("Lost the connection to the sandbox service\n");
+      end(null, "SIGKILL");
+    }
+  });
+  sock.write(`${JSON.stringify({ auth: config.SANDBOX_TOKEN, language })}\n`);
+  return child;
+}
+
+/** Ask the sandbox service whether it's up and how it isolates runs (for health checks and ops). */
+export async function pingSandboxService(timeoutMs = 5000): Promise<{ ok: boolean; isolation?: Record<string, boolean>; error?: string }> {
+  if (!config.SANDBOX_URL || !config.SANDBOX_TOKEN) return { ok: false, error: "not configured" };
+  const url = new URL(config.SANDBOX_URL.replace(/^tcp:/, "http:"));
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port) });
+    let buf = "";
+    const done = (r: { ok: boolean; isolation?: Record<string, boolean>; error?: string }) => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(r);
+    };
+    const timer = setTimeout(() => done({ ok: false, error: "timed out" }), timeoutMs);
+    sock.setEncoding("utf8");
+    sock.on("data", (d: string) => {
+      buf += d;
+      if (!buf.includes("\n")) return;
+      try {
+        const m = JSON.parse(buf.slice(0, buf.indexOf("\n"))) as { pong?: boolean; isolation?: Record<string, boolean> };
+        done(m.pong ? { ok: true, isolation: m.isolation } : { ok: false, error: "unexpected answer" });
+      } catch {
+        done({ ok: false, error: "unexpected answer" });
+      }
+    });
+    sock.on("error", (e) => done({ ok: false, error: e.message }));
+    sock.on("close", () => done({ ok: false, error: "closed (wrong token?)" }));
+    sock.write(`${JSON.stringify({ auth: config.SANDBOX_TOKEN, ping: true })}\n`);
+  });
+}
+
 // ─── Run ───────────────────────────────────────────────────────────────────────
 
 export function sandboxAvailable() {
@@ -139,8 +263,8 @@ export async function runInSandbox(req: SandboxRequest): Promise<SandboxResult> 
   return slot(() => execute(req, provider));
 }
 
-async function execute(req: SandboxRequest, provider: "docker" | "process"): Promise<SandboxResult> {
-  const launch = provider === "docker" ? dockerLaunch(req.language) : await processLaunch(req.language);
+async function execute(req: SandboxRequest, provider: "remote" | "docker" | "process"): Promise<SandboxResult> {
+  const launch: Launch | null = provider === "remote" ? null : provider === "docker" ? dockerLaunch(req.language) : await processLaunch(req.language);
   const started = Date.now();
   const timeoutMs = Math.min(req.timeoutMs ?? config.SANDBOX_TIMEOUT_MS, config.SANDBOX_TIMEOUT_MS);
   let logs = "";
@@ -149,7 +273,7 @@ async function execute(req: SandboxRequest, provider: "docker" | "process"): Pro
 
   try {
     return await new Promise<SandboxResult>((resolve) => {
-      const child = spawn(launch.cmd, launch.args, { cwd: launch.cwd, env: launch.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
+      const child: SandboxChild = launch ? (spawn(launch.cmd, launch.args, { cwd: launch.cwd, env: launch.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] }) as unknown as SandboxChild) : remoteChild(req.language);
       let settled = false;
       let pending = "";
       const finish = (r: Omit<SandboxResult, "logs" | "durationMs" | "toolCalls" | "provider">) => {
@@ -157,7 +281,7 @@ async function execute(req: SandboxRequest, provider: "docker" | "process"): Pro
         settled = true;
         clearTimeout(timer);
         if (child.exitCode === null) {
-          launch.kill?.();
+          launch?.kill?.();
           child.kill("SIGKILL");
         }
         resolve({ ...r, logs: logsTruncated ? `${logs}\n… [logs truncated]` : logs, durationMs: Date.now() - started, toolCalls, provider });
@@ -169,7 +293,15 @@ async function execute(req: SandboxRequest, provider: "docker" | "process"): Pro
         if (!child.stdin.destroyed) child.stdin.write(`${JSON.stringify(msg)}\n`);
       };
 
-      child.on("error", (e) => fail(provider === "docker" ? `Couldn't start the sandbox container: ${e.message}. Is Docker available and ${config.SANDBOX_IMAGE} pulled?` : `Couldn't start the interpreter: ${e.message}`));
+      child.on("error", (e) =>
+        fail(
+          provider === "remote"
+            ? `Couldn't reach the code sandbox service: ${e.message}`
+            : provider === "docker"
+              ? `Couldn't start the sandbox container: ${e.message}. Is Docker available and ${config.SANDBOX_IMAGE} pulled?`
+              : `Couldn't start the interpreter: ${e.message}`,
+        ),
+      );
       child.stdin.on("error", () => {});
       child.stderr.setEncoding("utf8");
       child.stderr.on("data", (d: string) => {
@@ -218,7 +350,7 @@ async function execute(req: SandboxRequest, provider: "docker" | "process"): Pro
       write({ code: req.code, inputs: req.inputs ?? {}, files: (req.files ?? []).map((f) => ({ name: f.name, b64: f.data.toString("base64") })), limits: { maxFilesBytes: 25 * 1024 * 1024 } });
     });
   } finally {
-    await launch.cleanup?.();
+    await launch?.cleanup?.();
   }
 }
 
