@@ -132,4 +132,69 @@ describe("single sign-on", () => {
     const members = (await client(ctx.app, owner).get("/v1/members")).body.data;
     expect(members.find((m: any) => m.email === "neha.sso@acme.in")).toMatchObject({ status: "active" });
   });
+
+  it("signs in with Microsoft: only a vouched email opens an existing account; matches by Microsoft ID", async () => {
+    process.env.MICROSOFT_LOGIN_CLIENT_ID = "mid";
+    process.env.MICROSOFT_LOGIN_CLIENT_SECRET = "msecret";
+    delete process.env.MICROSOFT_LOGIN_TENANT;
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(publicKey)), kid: "m1", alg: "RS256", use: "sig" };
+    const ms = () => mock.get("https://login.microsoftonline.com");
+    ms().intercept({ path: "/common/discovery/v2.0/keys", method: "GET" }).reply(200, { keys: [jwk] }, json).persist();
+    const T_ATTACKER = "11111111-1111-1111-1111-111111111111";
+    const T_ACME = "22222222-2222-2222-2222-222222222222";
+    const MSA = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+    /** Start sign-in, answer the token request with an ID token built from `claims`, return the callback's redirect. */
+    const signIn = async (claims: Record<string, unknown>, opts: { tenantPath?: string; iss?: string } = {}) => {
+      const start = await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/microsoft/start?redirect=/workers" });
+      const auth = new URL(String(start.headers.location));
+      expect(auth.pathname).toBe(`/${opts.tenantPath ?? "common"}/oauth2/v2.0/authorize`);
+      const tid = String(claims.tid);
+      const tok = await new SignJWT({ nonce: auth.searchParams.get("nonce"), name: "Ravi Kumar", ...claims }).setProtectedHeader({ alg: "RS256", kid: "m1" }).setIssuer(opts.iss ?? `https://login.microsoftonline.com/${tid}/v2.0`).setAudience("mid").setSubject("s").setIssuedAt().setExpirationTime("5m").sign(privateKey);
+      ms().intercept({ path: `/${opts.tenantPath ?? "common"}/oauth2/v2.0/token`, method: "POST" }).reply(200, { id_token: tok }, json);
+      const cb = await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/microsoft/callback?code=c&state=${encodeURIComponent(auth.searchParams.get("state")!)}` });
+      return new URL(String(cb.headers.location));
+    };
+    const signedIn = (u: URL) => u.pathname === "/auth/callback" && new URLSearchParams(u.hash.slice(1)).has("access_token");
+
+    // A Medha account made with a password.
+    const owner = await signup(ctx.app);
+
+    // Another tenant types the owner's address into its own user's email field: refused (nOAuth).
+    const spoof = await signIn({ tid: T_ATTACKER, oid: "aaaa", email: owner.email });
+    expect(spoof.pathname).toBe("/login");
+    expect(spoof.searchParams.get("sso_error")).toMatch(/didn't confirm that you own this email/);
+
+    // The issuer must be the tenant the token names.
+    const forged = await signIn({ tid: T_ACME, oid: "bbbb", email: owner.email, xms_edov: true }, { iss: `https://login.microsoftonline.com/${T_ATTACKER}/v2.0` });
+    expect(forged.searchParams.get("sso_error")).toMatch(/issuer/i);
+
+    // The owner's own tenant has proven it owns the domain (xms_edov): signs in and links the Microsoft ID.
+    expect(signedIn(await signIn({ tid: T_ACME, oid: "bbbb", email: owner.email, xms_edov: true }))).toBe(true);
+    // Later sign-ins match the Microsoft ID, even without the claim or after an email change.
+    const again = await signIn({ tid: T_ACME, oid: "bbbb", email: "ravi.renamed@acme.in" });
+    expect(signedIn(again)).toBe(true);
+    const me = await client(ctx.app, { token: new URLSearchParams(again.hash.slice(1)).get("access_token")! }).get("/v1/me");
+    expect(me.body.user.email).toBe(owner.email);
+
+    // A new work account with an unvouched email gets a new account that Medha's email link must confirm.
+    const fresh = await signIn({ tid: T_ATTACKER, oid: "cccc", email: "kiran@newco.in" });
+    expect(fresh.pathname).toBe("/verify-email");
+
+    // Personal Microsoft accounts are vouched; the address can come from preferred_username.
+    const personal = await signIn({ tid: MSA, oid: "dddd", preferred_username: "asha.k@outlook.com" });
+    expect(personal.pathname).toBe("/verify-email");
+    expect(personal.searchParams.get("email")).toMatch(/@outlook\.com$/);
+
+    // A tenant ID in MICROSOFT_LOGIN_TENANT limits sign-in to that organization.
+    process.env.MICROSOFT_LOGIN_TENANT = T_ACME;
+    const other = await signIn({ tid: T_ATTACKER, oid: "eeee", email: "x@attacker.io" }, { tenantPath: T_ACME });
+    expect(other.searchParams.get("sso_error")).toMatch(/organization that can't sign in here/);
+    // Already linked: signs in even when the token carries no email.
+    expect(signedIn(await signIn({ tid: T_ACME, oid: "bbbb" }, { tenantPath: T_ACME }))).toBe(true);
+    // Not linked and no email: refused with a clear message.
+    expect((await signIn({ tid: T_ACME, oid: "ffff" }, { tenantPath: T_ACME })).searchParams.get("sso_error")).toMatch(/didn't share an email/);
+    delete process.env.MICROSOFT_LOGIN_TENANT;
+  });
 });

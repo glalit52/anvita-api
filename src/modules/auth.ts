@@ -269,6 +269,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     // for may create a new account (confirmed by Medha's own email link) but never opens one.
     let [u] = id.subject ? await db.select().from(users).where(eq(users.microsoftId, id.subject)) : [];
     if (!u) {
+      if (!id.email) return fail("Your Microsoft account didn't share an email address. Ask your Microsoft admin to set your email, or sign in with your password.");
       [u] = await db.select().from(users).where(eq(users.email, id.email));
       if (u && !id.emailTrusted) return fail("Microsoft didn't confirm that you own this email address, so it can't open your existing Medha account. Sign in with your password instead, or ask your Microsoft admin to verify your company's email domain.");
       if (u && id.subject && !u.microsoftId) [u] = await db.update(users).set({ microsoftId: id.subject }).where(eq(users.id, u.id)).returning();
@@ -295,7 +296,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     if (id.emailTrusted) await db.update(memberships).set({ userId: u.id, status: "active", sso: true, inviteTokenHash: null, lastActiveAt: new Date() }).where(and(eq(memberships.email, id.email), eq(memberships.status, "invited")));
     const [m] = await db.select().from(memberships).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
     if (!m) {
-      const domain = id.email.split("@")[1];
+      const domain = u.email.split("@")[1];
       const consumer = ["gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com", "live.com"].includes(domain);
       workspaceId = await db.transaction((tx) => createWorkspace(tx, { name: consumer ? `${id.name.split(" ")[0]}'s workspace` : domain.split(".")[0].replace(/^./, (c) => c.toUpperCase()), owner: { userId: u.id, name: u.name, email: u.email } }));
     } else workspaceId = m.workspaceId;

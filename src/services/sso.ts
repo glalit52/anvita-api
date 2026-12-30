@@ -106,7 +106,8 @@ export async function ssoFinish(p: SsoProvider, code: string, state: string): Pr
   const pinned = pinnedTenant();
   if (pinned && tid !== pinned) throw badRequest("This Microsoft account belongs to an organization that can't sign in here");
   const personal = tid === MSA_TENANT;
-  const email = String(payload.email ?? (personal ? payload.preferred_username : "") ?? "").toLowerCase();
-  if (!email.includes("@")) throw badRequest("Your Microsoft account didn't share an email address. Ask your Microsoft admin to set your email, or sign in with your password.");
-  return { email, name: name(email), provider: p, redirect: st.redirect, emailTrusted: personal || truthy(payload.xms_edov), subject: `${tid}:${oid}` };
+  // May be empty: someone already linked by their Microsoft ID can still sign in without it.
+  const raw = String(payload.email ?? (personal ? payload.preferred_username : "") ?? "").toLowerCase();
+  const email = raw.includes("@") ? raw : "";
+  return { email, name: name(email), provider: p, redirect: st.redirect, emailTrusted: !!email && (personal || truthy(payload.xms_edov)), subject: `${tid}:${oid}` };
 }
