@@ -60,8 +60,12 @@ const schema = z.object({
    * environments that can't send email yet.
    */
   EMAIL_VERIFICATION: z.enum(["required", "off"]).default("required"),
-  /** Credits granted to a new workspace (Business plan default from the product spec). */
-  DEFAULT_PLAN_CREDITS: z.coerce.number().int().default(200000),
+  /**
+   * Credits for a new workspace's trial (TRIAL_DAYS of Business). They expire when the trial ends,
+   * like every plan's credits at the end of its period. 5,000 credits ≈ US$3.30 of AI at the
+   * default CREDIT_MARKUP: enough to try chat, Workers and a few code steps.
+   */
+  DEFAULT_PLAN_CREDITS: z.coerce.number().int().min(0).default(5000),
 
   /** Payments: Razorpay (India, UPI) and/or Stripe Checkout. Unset → admins record top-ups manually. */
   RAZORPAY_KEY_ID: z.string().optional(),

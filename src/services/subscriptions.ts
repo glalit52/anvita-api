@@ -4,7 +4,7 @@ import { db, type Tx } from "../db/client.js";
 import { invoices, paymentConfirmations, providerPlans, subscriptions, workspaces } from "../db/schema.js";
 import { badRequest } from "../lib/errors.js";
 import { audit } from "./audit.js";
-import { getBalance, grant } from "./credits.js";
+import { expirePlanCredits, getBalance, grant } from "./credits.js";
 import { publish } from "./events.js";
 import { issueInvoice, taxSplit, billingProfile } from "./invoices.js";
 import { notify } from "./notifications.js";
@@ -95,6 +95,9 @@ async function applyPeriod(workspaceId: string, o: Parameters<typeof activatePer
     .set({ plan: o.plan, interval: o.interval, provider: o.provider, providerRef: o.providerRef ?? null, status: "active", currentPeriodStart: start, currentPeriodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, pendingPlan: null, pendingRef: null, scheduledPlan: null, scheduledInterval: null, updatedAt: new Date() })
     .where(eq(subscriptions.workspaceId, workspaceId))
     .returning();
+  // A new period: what's left of the last period's (or trial's) plan credits ends; top-ups stay.
+  // An early renewal (the new period starts later) leaves the current period's credits alone.
+  if (start.getTime() <= Date.now()) await expirePlanCredits(workspaceId, before.status === "trialing" ? "trial ended" : before.plan === o.plan ? "period ended" : `plan changed to ${plan.name}`);
   await grant(workspaceId, plan.credits * (o.interval === "year" ? 12 : 1), "plan_grant", { plan: plan.id, interval: o.interval, period: start.toISOString() });
   await setWorkspacePlan(workspaceId, o.plan, end);
   await audit({ workspaceId, actor: "Billing", actorType: "system", action: before.plan === o.plan && before.status === "active" ? "billing.renewed" : "billing.plan_changed", target: `${plan.name} (${o.interval}ly) until ${end.toISOString().slice(0, 10)}` });
@@ -106,6 +109,7 @@ export async function downgradeToStarter(workspaceId: string, reason: string) {
   const now = new Date();
   const end = addPeriod(now, "month");
   await db.update(subscriptions).set({ plan: "starter", interval: "month", status: "active", provider: "free", providerRef: null, currentPeriodStart: now, currentPeriodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, pendingPlan: null, pendingRef: null, updatedAt: now }).where(eq(subscriptions.workspaceId, workspaceId));
+  await expirePlanCredits(workspaceId, reason);
   await grant(workspaceId, planById.starter.credits, "plan_grant", { plan: "starter", period: now.toISOString() });
   await setWorkspacePlan(workspaceId, "starter", end);
   await audit({ workspaceId, actor: "Billing", actorType: "system", action: "billing.downgraded", target: `Starter (${reason})` });
@@ -547,6 +551,8 @@ export async function billingCycle(now = new Date()) {
     else if (s.provider === "free") {
       const end = addPeriod(s.currentPeriodEnd, "month");
       await db.update(subscriptions).set({ currentPeriodStart: s.currentPeriodEnd, currentPeriodEnd: end, updatedAt: now }).where(eq(subscriptions.workspaceId, s.workspaceId));
+      // Starter's monthly credits refresh; they don't pile up month after month.
+      await expirePlanCredits(s.workspaceId, "period ended");
       await grant(s.workspaceId, planById.starter.credits, "plan_grant", { plan: "starter", period: s.currentPeriodEnd.toISOString() });
       await setWorkspacePlan(s.workspaceId, "starter", end);
     } else if (s.provider === "manual") {

@@ -88,14 +88,14 @@ describe("plans", () => {
     expect(subBody.notes).toMatchObject({ workspaceId: s.workspaceId, plan: "growth", interval: "month" });
     expect(r.subscription.pendingPlan).toBe("growth");
 
-    const before = (await api.get("/v1/billing")).body.creditsTotal;
     const now = Math.floor(Date.now() / 1000);
     const hook = { event: "subscription.charged", payload: { subscription: { entity: { id: "sub_rzp1", notes: { workspaceId: s.workspaceId, plan: "growth", interval: "month" }, current_start: now, current_end: now + 30 * 86400 } }, payment: { entity: { id: "pay_sub1" } } } };
     expect((await signed("/v1/hooks/razorpay", hook, rzpSig)).statusCode).toBe(200);
     expect((await signed("/v1/hooks/razorpay", hook, rzpSig)).statusCode).toBe(200);
     const sub = (await api.get("/v1/billing/plans")).body.subscription;
     expect(sub).toMatchObject({ plan: "growth", status: "active", provider: "razorpay", pendingPlan: null });
-    expect((await api.get("/v1/billing")).body.creditsTotal).toBe(before + 50_000);
+    // The trial's unused credits end when the paid plan starts.
+    expect((await api.get("/v1/billing")).body.creditsTotal).toBe(50_000);
 
     const invoices = (await api.get("/v1/billing/invoices")).body.data;
     expect(invoices).toHaveLength(1);
