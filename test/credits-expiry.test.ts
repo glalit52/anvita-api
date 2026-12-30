@@ -11,7 +11,7 @@ import { client, setup, signup, type Ctx } from "./helpers.js";
 /** Plan and trial credits last one period; top-ups never expire; plan credits are spent first. */
 let ctx: Ctx;
 beforeAll(async () => (ctx = await setup()));
-afterAll(async () => ctx?.close());
+afterAll(async () => ctx?.app.close());
 
 const expire = (workspaceId: string) => db.update(subscriptions).set({ currentPeriodEnd: new Date(Date.now() - 60_000) }).where(eq(subscriptions.workspaceId, workspaceId));
 
