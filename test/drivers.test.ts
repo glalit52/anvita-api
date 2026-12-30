@@ -58,6 +58,9 @@ const CASES: Case[] = [
   { app: "gcal", action: "gcal.events.create", input: { title: "Interview", start: "2026-11-03T10:00:00+05:30", attendees: ["a@b.com"] }, creds: oauth(), origin: "https://www.googleapis.com", path: "/calendar/v3/calendars/primary/events?sendUpdates=all&conferenceDataVersion=1", method: "POST", auth: ["authorization", "Bearer tok"], reply: { id: "e1", htmlLink: "h", hangoutLink: "meet" }, expect: { created: true, id: "e1", meet: "meet" } },
   { app: "gcal", action: "gcal.freebusy", input: { days: 2 }, creds: oauth(), origin: "https://www.googleapis.com", path: "/calendar/v3/freeBusy", method: "POST", auth: ["authorization", "Bearer tok"], reply: { calendars: { primary: { busy: [] } } }, expect: { busy: { primary: { busy: [] } } } },
   { app: "gmail", action: "gmail.drafts.create", input: { to: ["a@b.com"], subject: "Hi", body: "x" }, creds: oauth(), origin: "https://gmail.googleapis.com", path: "/gmail/v1/users/me/drafts", method: "POST", auth: ["authorization", "Bearer tok"], reply: { id: "d1", message: { id: "m" } }, expect: { drafted: true, draft_id: "d1" } },
+  { app: "outlook", action: "outlook.messages.search", input: { query: 'invoice "Q3"' }, creds: oauth(), origin: "https://graph.microsoft.com", path: /^\/v1\.0\/me\/messages\?%24search=%22invoice(\+\+|%20%20)Q3%22&%24select=id%2C/, auth: ["authorization", "Bearer tok"], reply: { value: [{ id: "AAMk1", subject: "Invoice", from: { emailAddress: { address: "v@x.in" } }, receivedDateTime: now, bodyPreview: "Due", hasAttachments: true }] }, expect: { messages: [{ id: "AAMk1", subject: "Invoice", from: "v@x.in", attachments: true }] } },
+  { app: "outlook", action: "outlook.messages.read", input: { message_id: "AAMk1" }, creds: oauth(), origin: "https://graph.microsoft.com", path: /^\/v1\.0\/me\/messages\/AAMk1\?%24select=/, auth: ["prefer", 'outlook.body-content-type="text"'], reply: { subject: "Invoice", from: { emailAddress: { address: "v@x.in" } }, toRecipients: [{ emailAddress: { address: "me@x.in" } }], receivedDateTime: now, body: { content: "Please pay" }, hasAttachments: false, webLink: "https://outlook.office.com/m" }, expect: { subject: "Invoice", from: "v@x.in", to: ["me@x.in"], body: "Please pay", link: "https://outlook.office.com/m" } },
+  { app: "outlook", action: "outlook.events.list", input: { days: 2 }, creds: oauth(), origin: "https://graph.microsoft.com", path: /^\/v1\.0\/me\/calendarView\?.*startDateTime=/, auth: ["prefer", 'outlook.timezone="UTC"'], reply: { value: [{ subject: "Standup", start: { dateTime: "2027-01-05T04:30:00.0000000", timeZone: "UTC" }, end: { dateTime: "2027-01-05T05:00:00.0000000", timeZone: "UTC" }, attendees: [{}, {}], location: { displayName: "Teams" }, onlineMeeting: { joinUrl: "https://teams.microsoft.com/l/x" } }] }, expect: { events: [{ title: "Standup", start: "2027-01-05T04:30:00Z", end: "2027-01-05T05:00:00Z", attendees: 2, location: "Teams", meeting: "https://teams.microsoft.com/l/x" }] } },
   { app: "teams", action: "teams.channels.list", input: {}, creds: oauth(), before: [{ origin: "https://graph.microsoft.com", path: "/v1.0/me/joinedTeams", reply: { value: [{ id: "T1", displayName: "Kesar" }] } }], origin: "https://graph.microsoft.com", path: "/v1.0/teams/T1/channels", auth: ["authorization", "Bearer tok"], reply: { value: [{ id: "C1", displayName: "Finance" }] }, expect: { channels: [{ team: "Kesar", channel: "Finance", channel_id: "C1" }] } },
   { app: "teams", action: "teams.post_message", input: { channel: "Kesar / Finance", text: "Posted" }, creds: oauth(), before: [{ origin: "https://graph.microsoft.com", path: "/v1.0/me/joinedTeams", reply: { value: [{ id: "T1", displayName: "Kesar" }] } }, { origin: "https://graph.microsoft.com", path: "/v1.0/teams/T1/channels", reply: { value: [{ id: "C1", displayName: "Finance" }] } }], origin: "https://graph.microsoft.com", path: "/v1.0/teams/T1/channels/C1/messages", method: "POST", auth: ["authorization", "Bearer tok"], reply: { id: "msg1" }, expect: { sent: true, id: "msg1" } },
   { app: "okta", action: "okta.users.reset_password", input: { user: "f@k.in" }, creds: key({ domain: "kesar.okta.com", token: "o" }), before: [{ origin: "https://kesar.okta.com", path: "/api/v1/users/f%40k.in", reply: { id: "u1", profile: { login: "f@k.in" } } }], origin: "https://kesar.okta.com", path: "/api/v1/users/u1/lifecycle/reset_password?sendEmail=true", method: "POST", auth: ["authorization", "SSWS o"], reply: {}, expect: { reset: true, user: "f@k.in", emailed: true } },
@@ -88,7 +91,7 @@ const CASES: Case[] = [
 describe("live drivers", () => {
   it("covers every registered driver", () => {
     const tested = new Set(CASES.map((c) => c.action));
-    const extra = ["gsheets.values.append", "outlook.messages.search", "slack.channels.list", "postgres.query"];
+    const extra = ["gsheets.values.append", "slack.channels.list", "postgres.query"];
     expect(Object.keys(DRIVERS).filter((a) => !tested.has(a) && !extra.includes(a))).toEqual([]);
   });
 
@@ -130,5 +133,15 @@ describe("live drivers", () => {
     mock.get("https://api.hubapi.com").intercept({ path: "/crm/v3/objects/deals/search", method: "POST" }).reply(400, { message: "Property values were not valid" }, { headers: { "content-type": "application/json" } });
     await expect(runLive("hubspot", "hubspot.deals.search", {}, { id: null, credentials: key({ token: "t" }) })).rejects.toThrow("hubspot API error 400: Property values were not valid");
     await expect(runLive("salesforce", "salesforce.query", { soql: "DELETE FROM X" }, { id: null, credentials: oauth({ instanceUrl: "https://x" }) })).rejects.toThrow("Only SELECT");
+  });
+});
+
+describe("Microsoft Graph errors", () => {
+  it("explains a missing mailbox and a personal account on Teams instead of 'rejected credentials'", async () => {
+    const { microsoftGraphHint } = await import("../src/connectors/http.js");
+    expect(microsoftGraphHint("https://graph.microsoft.com/v1.0/me/messages", { error: { code: "MailboxNotEnabledForRESTAPI" } }, "x")).toMatch(/no Exchange Online mailbox/);
+    expect(microsoftGraphHint("https://graph.microsoft.com/v1.0/me/joinedTeams", { error: { code: "BadRequest" } }, "Requested API is not supported in MSA context")).toMatch(/work or school account/);
+    expect(microsoftGraphHint("https://graph.microsoft.com/v1.0/me/messages", { error: { code: "ErrorAccessDenied" } }, "Access is denied")).toBeNull();
+    expect(microsoftGraphHint("https://gmail.googleapis.com/x", {}, "MailboxNotEnabledForRESTAPI")).toBeNull();
   });
 });

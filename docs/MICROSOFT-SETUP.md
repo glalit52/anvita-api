@@ -6,7 +6,7 @@ Medha uses Microsoft for three separate jobs. Each needs its own app in Microsof
 |---|---|---|---|
 | What it does | "Continue with Microsoft" on the sign-in page | Connect Outlook 365 and Microsoft Teams in Integrations | Chat with Medha inside Teams, and approve requests there |
 | Who creates it | You, once | You, once | Each customer, in their own Azure account |
-| Asks Microsoft for | name and email only | the user's mail, calendar, teams and chats | nothing from the user |
+| Asks Microsoft for | name and email only | the user's mail, calendar and Teams channels | nothing from the user |
 | Redirect URI | `<API>/v1/auth/sso/microsoft/callback` | `<API>/v1/oauth/callback` | none; it uses a messaging endpoint |
 | Where the keys go | `MICROSOFT_LOGIN_CLIENT_ID`, `MICROSOFT_LOGIN_CLIENT_SECRET`, `MICROSOFT_LOGIN_TENANT` on **medha-api** | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, `MICROSOFT_TENANT` on **medha-api** and **medha-worker** | Medha → **Settings → Channels → Microsoft Teams** |
 
@@ -119,11 +119,10 @@ Current addresses (change them everywhere below if you move to your own domain):
    | `User.Read` | both | Shows who connected |
    | `Mail.Read` | Outlook | Search and read mail |
    | `Mail.Send` | Outlook | Send mail |
-   | `Calendars.Read` | Outlook | Read the calendar |
+   | `Calendars.Read` | Outlook | List upcoming events |
    | `ChannelMessage.Send` | Teams | Post in channels |
    | `Team.ReadBasic.All` | Teams | List the user's teams |
    | `Channel.ReadBasic.All` | Teams | List channels |
-   | `Chat.ReadWrite` | Teams | Read and send chats |
 
    - None of these needs admin consent by default.
    - Some organizations block their users from approving apps. Their users see "Need admin approval",
@@ -200,8 +199,10 @@ Railway restarts the services when settings change.
 4. **Teams:**
    - Do the same with **Microsoft Teams**, using a work account.
    - **Test** should say "Member of N teams".
-5. **Action:** ask Medha in chat to "find my latest email from <someone>", or to post a test message in a
-   Teams channel.
+5. **Actions:** in chat, ask Medha to:
+   - "find my latest email from <someone> and summarise it" (searches, then reads the email)
+   - "what's on my Outlook calendar this week?"
+   - "post 'test' in <Team> / General on Teams"
 
 ---
 
@@ -220,7 +221,8 @@ Railway restarts the services when settings change.
 | Medha: "Microsoft didn't confirm that you own this email address" | The person's company hasn't proven it owns the email domain, or the `xms_edov` claim is missing (step 1.5). They can sign in with their Medha password instead. |
 | Medha: "Your Microsoft account didn't share an email address" | The work account has no email in Entra. Their admin sets the **Email** field on the user. |
 | Medha: "This Microsoft account belongs to an organization that can't sign in here" | `MICROSOFT_LOGIN_TENANT` is set to one tenant ID, and this account is from another. |
-| Teams test fails with 403 or "Member of 0 teams" | A personal account was used, or the account has no Teams licence. Use a work account with Teams. |
+| "Microsoft Teams needs a work or school account", or "Member of 0 teams" | A personal account was used, or the account has no Teams licence. Use a work account with Teams. |
+| "This Microsoft account has no Exchange Online mailbox" | The work account has no Microsoft 365 mailbox (no Exchange licence, or the mailbox is on-premises). Connect an account that has one. |
 | Outlook worked, then said access expired | The person changed their password, an admin revoked access, or the secret was replaced or expired. They click **Reconnect** in Integrations. |
 | "the server's … sign-in setup is incomplete" during a run | medha-worker is missing the `MICROSOFT_CLIENT_*` settings (section 3, step 3). |
 

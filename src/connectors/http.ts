@@ -93,11 +93,26 @@ export function makeCaller(appId: string, connectionId: string | null, creds: Cr
           const disabled = googleApiDisabled(data, msg);
           if (disabled) throw disabled;
         }
+        const graph = microsoftGraphHint(url, data, msg);
+        if (graph) throw new ConnectorError(graph, res.status);
         throw new ConnectorError(`${appId} API error ${res.status}: ${msg}`, res.status);
       }
       return data as T;
     }
   };
+}
+
+/** Plain explanations for Microsoft Graph answers that mean "wrong kind of account", not "broken". */
+export function microsoftGraphHint(url: string, data: unknown, msg: string): string | null {
+  if (!url.startsWith("https://graph.microsoft.com/")) return null;
+  const code = (data as { error?: { code?: string } })?.error?.code ?? "";
+  if (code === "MailboxNotEnabledForRESTAPI" || /MailboxNotEnabledForRESTAPI|mailbox is either inactive, soft-deleted, or is hosted on-premise/i.test(msg)) {
+    return "This Microsoft account has no Exchange Online mailbox, so Outlook can't be reached. Connect an account with a Microsoft 365 mailbox, or an outlook.com account.";
+  }
+  if (/\/(me\/joinedTeams|teams\/)/.test(url) && /MSA|personal Microsoft account|not supported .*consumer/i.test(msg)) {
+    return "Microsoft Teams needs a work or school account. Personal Microsoft accounts can't use Teams through Medha; connect your work account instead.";
+  }
+  return null;
 }
 
 const GOOGLE_API_NAMES: Record<string, string> = {

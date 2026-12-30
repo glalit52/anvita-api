@@ -54,7 +54,7 @@ export const CONNECTORS: AppConnector[] = [
 
   // ─── Microsoft 365 ───
   { appId: "outlook", oauth: MICROSOFT(["Mail.Send", "Mail.Read", "Calendars.Read"]), headers: bearer, test: async (call) => `Connected as ${(await call<{ userPrincipalName: string }>("https://graph.microsoft.com/v1.0/me")).userPrincipalName}` },
-  { appId: "teams", oauth: MICROSOFT(["ChannelMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "Chat.ReadWrite"]), headers: bearer, test: async (call) => `Member of ${(await call<{ value: unknown[] }>("https://graph.microsoft.com/v1.0/me/joinedTeams")).value.length} teams` },
+  { appId: "teams", oauth: MICROSOFT(["ChannelMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All"]), headers: bearer, test: async (call) => `Member of ${(await call<{ value: unknown[] }>("https://graph.microsoft.com/v1.0/me/joinedTeams")).value.length} teams` },
 
   // ─── Communication ───
   {
