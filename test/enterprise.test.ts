@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SignedXml } from "xml-crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { dnsTxt } from "../src/lib/dns-txt.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
+
+/** Fake DNS: TXT records by host name. */
+const dns: Record<string, string[]> = {};
+dnsTxt.lookup = async (host: string) => dns[host] ?? [];
 
 let ctx: Ctx;
 let idp: { key: string; cert: string };
@@ -58,7 +63,22 @@ describe("SAML single sign-on", () => {
     expect(cfg.status, JSON.stringify(cfg.body)).toBe(200);
     expect(cfg.body).toMatchObject({ enabled: true, hasCertificate: true, sp: { acsUrl: `${PUBLIC}/v1/auth/saml/${ws}/acs` } });
 
-    const disc = (await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/discover?email=ana@kesar.example" })).json();
+    // Not routed or enforceable until the domain is proven in DNS.
+    const discover = async () => (await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/discover?email=ana@kesar.example" })).json();
+    expect(await discover()).toMatchObject({ method: "password" });
+    expect((await api.put("/v1/workspace/sso", { enforced: true })).status).toBe(400);
+    const record = (await api.get("/v1/workspace/sso")).body.domainStatus[0];
+    expect(record).toMatchObject({ domain: "kesar.example", verified: false, record: { type: "TXT", name: "_medha-verification.kesar.example", value: expect.stringMatching(/^medha-verification=/) } });
+    expect((await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" })).status).toBe(400);
+    dns["_medha-verification.kesar.example"] = ["medha-verification=someone-else"];
+    expect((await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" })).status).toBe(400);
+    expect((await api.post("/v1/workspace/sso/domains/verify", { domain: "other.example" })).status).toBe(400);
+    dns["_medha-verification.kesar.example"] = ["v=spf1 -all", record.record.value];
+    const verified = await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" });
+    expect(verified.status, JSON.stringify(verified.body)).toBe(200);
+    expect(verified.body).toMatchObject({ verifiedDomains: ["kesar.example"], domainStatus: [{ domain: "kesar.example", verified: true }] });
+
+    const disc = await discover();
     expect(disc).toMatchObject({ method: "saml", loginUrl: `${PUBLIC}/v1/auth/saml/${ws}/login` });
     const start = await ctx.app.inject({ method: "GET", url: `/v1/auth/saml/${ws}/login?redirect=/workers` });
     expect(start.statusCode).toBe(302);
@@ -129,5 +149,58 @@ describe("SCIM 2.0 provisioning", () => {
     // Revoking the token cuts the IdP off.
     await api.del("/v1/workspace/scim-token");
     expect((await scim("GET", "/Users")).statusCode).toBe(401);
+  });
+});
+
+describe("SAML domain verification", () => {
+  const configure = (api: ReturnType<typeof client>, domain: string) => api.put("/v1/workspace/sso", { enabled: true, entryPoint: "https://idp.kesar.example/sso", idpIssuer: ISSUER, idpCert: idp.cert, domains: [domain] });
+
+  it("an unverified domain can't take over existing accounts, can't be squatted, and moves to whoever proves it", async () => {
+    // Someone already uses Medha with an address at the domain.
+    const victim = await signup(ctx.app, { domain: "victim.example" });
+    // Another workspace lists that domain and points it at its own identity provider.
+    const attacker = await signup(ctx.app, { domain: "attacker.example" });
+    const bad = client(ctx.app, attacker);
+    expect((await configure(bad, "victim.example")).status).toBe(200);
+    expect((await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/discover?email=${victim.email}` })).json()).toMatchObject({ method: "password" });
+    const takeover = await postAcs(attacker.workspaceId, samlResponse(attacker.workspaceId, { email: victim.email }));
+    expect(takeover.token).toBeNull();
+    expect(takeover.error).toMatch(/isn't a member/);
+    // Password sign-in for the real people keeps working.
+    expect((await ctx.app.inject({ method: "POST", url: "/v1/auth/login", remoteAddress: "10.78.0.1", payload: { email: victim.email, password: "correct-horse-battery" } })).statusCode).toBe(200);
+
+    // Listing it first doesn't block the real owner.
+    const owner = client(ctx.app, victim);
+    expect((await configure(owner, "victim.example")).status).toBe(200);
+    const value = (await owner.get("/v1/workspace/sso")).body.domainStatus[0].record.value;
+    dns["_medha-verification.victim.example"] = [value];
+    expect((await owner.post("/v1/workspace/sso/domains/verify", { domain: "victim.example" })).status).toBe(200);
+    expect((await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/discover?email=${victim.email}` })).json()).toMatchObject({ method: "saml", loginUrl: `${PUBLIC}/v1/auth/saml/${victim.workspaceId}/login` });
+    // Now verified elsewhere: the attacker can keep it listed, but can't verify it (DNS holds the owner's value),
+    // sees that another workspace holds it, and sign-ins still go to the owner.
+    expect((await bad.post("/v1/workspace/sso/domains/verify", { domain: "victim.example" })).status).toBe(400);
+    expect((await bad.put("/v1/workspace/sso", { domains: ["victim.example"] })).status).toBe(200);
+    expect((await bad.get("/v1/workspace/sso")).body.domainStatus[0]).toMatchObject({ domain: "victim.example", verified: false, verifiedElsewhere: true });
+    expect((await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/discover?email=${victim.email}` })).json()).toMatchObject({ loginUrl: `${PUBLIC}/v1/auth/saml/${victim.workspaceId}/login` });
+    // Requiring SSO needs a domain verified here.
+    expect((await bad.put("/v1/workspace/sso", { enforced: true })).status).toBe(400);
+  });
+
+  it("the domain moves to the workspace that proves it now", async () => {
+    const a = await signup(ctx.app, { domain: "moving.example" });
+    const b = await signup(ctx.app, { domain: "moving-b.example" });
+    const apiA = client(ctx.app, a);
+    const apiB = client(ctx.app, b);
+    await configure(apiA, "moving.example");
+    dns["_medha-verification.moving.example"] = [(await apiA.get("/v1/workspace/sso")).body.domainStatus[0].record.value];
+    await apiA.post("/v1/workspace/sso/domains/verify", { domain: "moving.example" });
+    await apiA.put("/v1/workspace/sso", { enforced: true });
+    // B can list it while A holds it (listing claims nothing); once DNS shows B's value (B's admins control DNS now), B takes it.
+    expect((await configure(apiB, "moving.example")).status).toBe(200);
+    expect((await apiB.get("/v1/workspace/sso")).body.domainStatus[0]).toMatchObject({ verified: false, verifiedElsewhere: true });
+    dns["moving.example"] = [(await apiB.get("/v1/workspace/sso")).body.domainStatus[0].record.value];
+    expect((await apiB.post("/v1/workspace/sso/domains/verify", { domain: "moving.example" })).status).toBe(200);
+    expect((await apiA.get("/v1/workspace/sso")).body).toMatchObject({ verifiedDomains: [], enforced: false });
+    expect((await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/discover?email=x@moving.example" })).json()).toMatchObject({ loginUrl: `${PUBLIC}/v1/auth/saml/${b.workspaceId}/login` });
   });
 });

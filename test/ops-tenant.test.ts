@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { InjectOptions } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../src/db/client.js";
-import { apiKeys, channelEndpoints, connections, customApis, mcpServers, memberships, policies, refreshTokens, runs, ssoConfigs, subscriptions, webhooks, workers, workspaceExports, workspaces } from "../src/db/schema.js";
+import { apiKeys, channelEndpoints, connections, customApis, mcpServers, memberships, policies, refreshTokens, runs, ssoConfigs, subscriptions, webhookDeliveries, webhooks, workers, workspaceExports, workspaces } from "../src/db/schema.js";
 import { sha256 } from "../src/lib/crypto.js";
 import { newId, randomString } from "../src/lib/ids.js";
 import { client, setup, signup, verifyEmail, type Ctx, type Session } from "./helpers.js";
@@ -67,7 +67,8 @@ describe("internal ops API: tenant admin", () => {
     expect(full.body.error).toMatchObject({ code: "plan_limit", message: expect.stringMatching(/Starter plan includes 3 members/) });
 
     const trail = await actions(s);
-    const invited = trail.find((e) => e.action === "member.invited");
+    // Both Priya and Third were invited; pick Priya's entry rather than relying on row order.
+    const invited = trail.find((e) => e.action === "member.invited" && e.target.includes("priya@acme.in"));
     expect(invited).toMatchObject({ actor: "Medha · Aarav", target: expect.stringContaining("priya@acme.in as builder · Customer asked") });
     expect((await notifications(s)).some((n) => n.title.startsWith("Medha support invited priya@acme.in"))).toBe(true);
   });
@@ -298,5 +299,44 @@ describe("internal ops API: tenant admin", () => {
     expect((await ops("PATCH", t, { name: "Too late", reason: "Rename" })).status).toBe(409);
     expect((await ops("POST", `${t}/members`, { name: "X", email: "x@acme.in", role: "member", ...why })).status).toBe(409);
     expect((await ops("POST", `${t}/exports`, why)).status).toBe(201);
+  });
+  it("restores a Worker version, retries only failed webhook deliveries, and refuses reindexing without vectors", async () => {
+    const s = await signup(ctx.app);
+    const api = client(ctx.app, s);
+    const t = `/tenants/${s.workspaceId}`;
+    const w = await api.post("/v1/workers", { from: "template", templateId: "tpl-report" });
+    await api.post(`/v1/workers/${w.body.id}/publish`, {});
+    await api.patch(`/v1/workers/${w.body.id}`, { nodes: [...w.body.nodes, { id: "extra", kind: "end", title: "Extra", x: 0, y: 0 }] });
+    expect((await ops("POST", `${t}/workers/${w.body.id}/restore-version`, { version: 9, ...why })).status).toBe(404);
+    expect((await ops("POST", `${t}/workers/${w.body.id}/restore-version`, { version: 1 })).status).toBe(400); // needs a reason
+    const r = await ops("POST", `${t}/workers/${w.body.id}/restore-version`, { version: 1, ...why });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await db.select().from(workers).where(eq(workers.id, w.body.id)))[0].nodes).toHaveLength(w.body.nodes.length);
+
+    const hook = newId("wh");
+    await db.insert(webhooks).values({ id: hook, workspaceId: s.workspaceId, url: "https://hooks.acme.in/retry", events: ["*"], secret: "whsec_x" });
+    const failed = newId("whd");
+    const ok = newId("whd");
+    await db.insert(webhookDeliveries).values([
+      { id: failed, webhookId: hook, workspaceId: s.workspaceId, event: "run.failed", payload: {}, status: "failed", attempts: 8, responseCode: 500, lastError: "HTTP 500" },
+      { id: ok, webhookId: hook, workspaceId: s.workspaceId, event: "run.completed", payload: {}, status: "delivered", attempts: 1, responseCode: 200 },
+    ]);
+    expect((await ops("POST", `${t}/webhook-deliveries/${ok}/retry`, why)).status).toBe(409);
+    await db.update(webhooks).set({ active: false }).where(eq(webhooks.id, hook));
+    expect((await ops("POST", `${t}/webhook-deliveries/${failed}/retry`, why)).status).toBe(409);
+    await db.update(webhooks).set({ active: true }).where(eq(webhooks.id, hook));
+    const retry = await ops("POST", `${t}/webhook-deliveries/${failed}/retry`, why);
+    expect(retry.status, JSON.stringify(retry.body)).toBe(200);
+    expect((await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, failed)))[0]).toMatchObject({ status: "pending", lastError: null });
+
+    const other = await signup(ctx.app);
+    expect((await ops("POST", `/tenants/${other.workspaceId}/webhook-deliveries/${failed}/retry`, why)).status).toBe(404);
+    expect((await ops("POST", `/tenants/${other.workspaceId}/workers/${w.body.id}/restore-version`, { version: 1, ...why })).status).toBe(404);
+
+    // Test databases run without embedding keys, so semantic search is off and reindexing is refused.
+    expect((await ops("POST", `${t}/knowledge/reindex`, why)).status).toBe(409);
+    const trail = await actions(s);
+    expect(trail.find((e) => e.action === "worker.restored")).toMatchObject({ actor: "Medha · Aarav" });
+    expect(trail.map((e) => e.action)).toContain("webhook.retried");
   });
 });

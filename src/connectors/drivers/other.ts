@@ -1,4 +1,13 @@
-import type { Driver } from "../types.js";
+import { ConnectorError, type Driver } from "../types.js";
+
+/** owner/repo from the input ("owner" + "repo", or "repo" as "owner/name"), validated for the URL. */
+function ghRepo(input: Record<string, unknown>) {
+  let owner = String(input.owner ?? "").trim();
+  let repo = String(input.repo ?? "").trim().replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "");
+  if (!owner && repo.includes("/")) [owner, repo] = repo.split("/", 2);
+  if (!/^[a-z0-9-]+$/i.test(owner) || !/^[a-z0-9_.-]+$/i.test(repo) || repo === "." || repo === "..") throw new ConnectorError("Give the repository as owner/name, e.g. octocat/hello-world");
+  return { owner, repo };
+}
 
 export const otherDrivers: Record<string, Driver> = {
   // ─── Messaging ───
@@ -58,6 +67,56 @@ export const otherDrivers: Record<string, Driver> = {
   "github.issues.search": async (i, { call }) => {
     const r = await call<{ total_count: number; items: { number: number; title: string; state: string; html_url: string; repository_url: string; user: { login: string }; created_at: string; pull_request?: unknown }[] }>(`https://api.github.com/search/issues?per_page=25&q=${encodeURIComponent(String(i.query))}`);
     return { total: r.total_count, items: r.items.map((x) => ({ number: x.number, title: x.title, state: x.state, url: x.html_url, repo: x.repository_url.split("/repos/")[1], author: x.user.login, created: x.created_at, is_pr: !!x.pull_request })) };
+  },
+  /** Repositories the connected account can see: its own, collaborations and its organisations'. */
+  "github.repos.list": async (input, { call }) => {
+    const owner = String(input.owner ?? "").trim();
+    if (owner && !/^[a-z0-9-]+$/i.test(owner)) throw new ConnectorError("Give a GitHub user or organisation name, e.g. octocat");
+    const limit = Math.min(Math.max(Number(input.limit) || 100, 1), 300);
+    type Repo = { full_name: string; owner: { login: string }; private: boolean; fork: boolean; archived: boolean; description: string | null; language: string | null; stargazers_count: number; open_issues_count: number; pushed_at: string | null; html_url: string; default_branch: string };
+    const me = await call<{ login: string }>("https://api.github.com/user");
+    const base = !owner || owner.toLowerCase() === me.login.toLowerCase()
+      ? "https://api.github.com/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed"
+      : `https://api.github.com/orgs/${owner}/repos?type=all&sort=pushed`;
+    const all: Repo[] = [];
+    // Up to 1,000 repositories, 100 per page.
+    for (let page = 1; page <= 10; page++) {
+      let rows: Repo[];
+      try {
+        rows = await call<Repo[]>(`${base}&per_page=100&page=${page}`);
+      } catch (e) {
+        // Not an organisation: a user's public repositories.
+        if (page === 1 && owner && /404/.test((e as Error).message)) rows = await call<Repo[]>(`https://api.github.com/users/${owner}/repos?type=owner&sort=pushed&per_page=100`);
+        else throw e;
+      }
+      all.push(...rows);
+      if (rows.length < 100) break;
+    }
+    const owned = all.filter((r) => r.owner.login.toLowerCase() === me.login.toLowerCase());
+    return {
+      account: me.login,
+      total: all.length,
+      owned: owned.length,
+      private: all.filter((r) => r.private).length,
+      public: all.filter((r) => !r.private).length,
+      byOwner: Object.fromEntries([...all.reduce((m, r) => m.set(r.owner.login, (m.get(r.owner.login) ?? 0) + 1), new Map<string, number>())]),
+      repos: all.slice(0, limit).map((r) => ({ name: r.full_name, private: r.private, fork: r.fork, archived: r.archived, description: r.description, language: r.language, stars: r.stargazers_count, openIssues: r.open_issues_count, lastPush: r.pushed_at, url: r.html_url })),
+      truncated: all.length > limit,
+    };
+  },
+  "github.repos.get": async (input, { call }) => {
+    const { owner, repo } = ghRepo(input);
+    type Repo = { full_name: string; private: boolean; description: string | null; language: string | null; default_branch: string; stargazers_count: number; forks_count: number; open_issues_count: number; created_at: string; pushed_at: string | null; html_url: string; topics?: string[]; archived: boolean; license?: { name: string } | null };
+    const r = await call<Repo>(`https://api.github.com/repos/${owner}/${repo}`);
+    return { name: r.full_name, private: r.private, description: r.description, language: r.language, defaultBranch: r.default_branch, stars: r.stargazers_count, forks: r.forks_count, openIssues: r.open_issues_count, created: r.created_at, lastPush: r.pushed_at, topics: r.topics ?? [], archived: r.archived, license: r.license?.name ?? null, url: r.html_url };
+  },
+  "github.commits.list": async (input, { call }) => {
+    const { owner, repo } = ghRepo(input);
+    const limit = Math.min(Math.max(Number(input.limit) || 10, 1), 100);
+    const branch = String(input.branch ?? "").trim();
+    type Commit = { sha: string; html_url: string; commit: { message: string; author: { name: string; date: string } | null }; author: { login: string } | null };
+    const rows = await call<Commit[]>(`https://api.github.com/repos/${owner}/${repo}/commits?per_page=${limit}${branch ? `&sha=${encodeURIComponent(branch)}` : ""}`);
+    return { commits: rows.map((c) => ({ sha: c.sha.slice(0, 7), message: c.commit.message.split("\n")[0].slice(0, 200), author: c.author?.login ?? c.commit.author?.name ?? null, date: c.commit.author?.date ?? null, url: c.html_url })) };
   },
   "github.pulls.review_queue": async (input, { call }) => {
     const owner = String(input.owner ?? "").trim();

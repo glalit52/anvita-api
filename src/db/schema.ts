@@ -58,8 +58,10 @@ export const users = pgTable("users", {
   lastActiveAt: ts("last_active_at"),
   /** Null until the person clicks the link emailed to them; they can't sign in before that. */
   emailVerifiedAt: ts("email_verified_at"),
+  /** Sign in with Microsoft: `<tenant id>:<object id>`, Microsoft's stable ID for the person. */
+  microsoftId: text("microsoft_id"),
   createdAt: createdAt(),
-}, (t) => [uniqueIndex("users_email_uq").on(sql`lower(${t.email})`)]);
+}, (t) => [uniqueIndex("users_email_uq").on(sql`lower(${t.email})`), uniqueIndex("users_microsoft_id_uq").on(t.microsoftId).where(sql`${t.microsoftId} IS NOT NULL`)]);
 
 export const workspaces = pgTable("workspaces", {
   id: text("id").primaryKey(),
@@ -118,8 +120,12 @@ export const ssoConfigs = pgTable("sso_configs", {
   idpIssuer: text("idp_issuer"),
   /** IdP signing certificate(s), PEM. */
   idpCert: text("idp_cert"),
-  /** Email domains routed to this IdP from the login page. */
+  /** Email domains this IdP may sign in. Only verified ones are routed, enforced and trusted. */
   domains: text("domains").array().notNull().default(sql`'{}'::text[]`),
+  /** Domains proven with a DNS TXT record (subset of `domains`). */
+  verifiedDomains: text("verified_domains").array().notNull().default(sql`'{}'::text[]`),
+  /** The value of the `_medha-verification` TXT record that proves a domain. */
+  domainToken: text("domain_token"),
   /** Members with these domains must use SSO (password sign-in refused). */
   enforced: boolean("enforced").notNull().default(false),
   /** Create members on first SSO sign-in (otherwise SCIM or invites only). */
@@ -679,6 +685,9 @@ export const subscriptions = pgTable("subscriptions", {
   pendingPlan: text("pending_plan"),
   /** The checkout it waits on: "stripe:<checkout session>" or "razorpay:<subscription>". */
   pendingRef: text("pending_ref"),
+  /** A downgrade (lower plan, or yearly → monthly) that starts when the paid period ends. */
+  scheduledPlan: text("scheduled_plan"),
+  scheduledInterval: text("scheduled_interval").$type<"month" | "year">(),
   updatedAt: updatedAt(),
 }, (t) => [index("subscriptions_provider_ref_idx").on(t.provider, t.providerRef)]);
 

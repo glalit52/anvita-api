@@ -131,7 +131,10 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   /** OAuth redirect target (public): exchange the code, save the connection, send the user back to the app. */
-  app.get("/oauth/callback", { schema: { hide: true, security: [], querystring: z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional(), error_description: z.string().optional(), shop: z.string().optional(), realmId: z.string().max(40).optional() }) } }, async (req, reply) => {
+  app.get("/oauth/callback", { schema: { hide: true, security: [], querystring: z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional(), error_description: z.string().optional(), shop: z.string().optional(), realmId: z.string().max(40).optional(), admin_consent: z.string().max(10).optional(), tenant: z.string().max(64).optional() }) } }, async (req, reply) => {
+    // A Microsoft admin approving Medha for their whole organization (admin-consent link) lands
+    // here with no connection in progress: confirm it on a plain page instead of an error.
+    if (!req.query.state && !req.query.code) return reply.type("text/html; charset=utf-8").send(adminConsentPage(req.query.admin_consent?.toLowerCase() === "true" && !req.query.error, req.query.error_description ?? req.query.error));
     const back = (path: string, params: Record<string, string>) => reply.redirect(`${config.WEB_URL}${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams(params)}`);
     let state: ConnectState | null = null;
     try {
@@ -240,3 +243,14 @@ export const integrationRoutes: FastifyPluginAsyncZod = async (app) => {
     return reply.status(204).send();
   });
 };
+
+const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+/** The page an organization's admin sees after approving (or declining) Medha's Microsoft access. */
+function adminConsentPage(ok: boolean, detail?: string) {
+  const title = ok ? "Medha is approved for your organization" : "Medha wasn't approved";
+  const body = ok
+    ? "People in your organization can now connect Outlook and Microsoft Teams to Medha without an approval screen. You can close this tab."
+    : `Microsoft said: ${esc((detail ?? "the approval was cancelled").slice(0, 300))}. You can try the approval link again, or close this tab.`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f1a;color:#e6e9f2;font:15px/1.55 system-ui,-apple-system,Segoe UI,sans-serif}main{max-width:440px;padding:32px;border:1px solid #232a3b;border-radius:16px;background:#111727}h1{font-size:19px;margin:0 0 10px}p{margin:0 0 18px;color:#a9b1c6}a{color:#7aa2ff}</style></head><body><main><h1>${ok ? "✓ " : ""}${title}</h1><p>${body}</p><a href="${esc(config.WEB_URL)}">Open Medha</a></main></body></html>`;
+}

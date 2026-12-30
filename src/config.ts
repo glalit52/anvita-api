@@ -67,10 +67,21 @@ const schema = z.object({
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+  /**
+   * How paid plans are charged through Razorpay. "subscription": recurring (needs Razorpay
+   * Subscriptions on the account). "prepaid": a one-time payment per month or year, renewed by the
+   * customer. "auto" (default): recurring when the account supports it, otherwise prepaid.
+   */
+  RAZORPAY_PLAN_BILLING: z.enum(["auto", "subscription", "prepaid"]).default("auto"),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   /** Price of 1,000 credits in the smallest currency unit's major unit (₹100 by default). */
   CREDITS_PRICE_PER_1000: z.coerce.number().default(100),
+  /**
+   * Credits charged per $0.001 of Anthropic cost. At 1, a credit costs Medha exactly $0.001 (about
+   * ₹0.088), more than the ₹0.067–0.10 a credit sells for in plans. 1.5 keeps every plan above cost.
+   */
+  CREDIT_MARKUP: z.coerce.number().min(1).max(10).default(1.5),
   BILLING_CURRENCY: z.string().default("INR"),
   /** Tax added at checkout (18% GST in India). */
   BILLING_TAX_RATE: z.coerce.number().min(0).max(1).default(0.18),

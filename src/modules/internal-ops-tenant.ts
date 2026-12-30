@@ -5,12 +5,13 @@ import { z } from "zod";
 import { SYSTEM_APPS } from "../catalog/index.js";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
-import { apiKeys, channelEndpoints, connections, customApis, mcpServers, memberships, policies, runs, ssoConfigs, webhooks, workers, workspaceExports, workspaces } from "../db/schema.js";
+import { apiKeys, channelEndpoints, connections, customApis, mcpServers, memberships, policies, runs, ssoConfigs, webhookDeliveries, webhooks, workerVersions, workers, workspaceExports, workspaces } from "../db/schema.js";
 import { AppError, assertFound, conflict } from "../lib/errors.js";
 import { newId, randomString } from "../lib/ids.js";
 import { sha256 } from "../lib/crypto.js";
 import { enqueue } from "../jobs/queue.js";
 import { verifyAuditChain } from "../services/audit.js";
+import { vectorsReady } from "../services/embeddings.js";
 import { sendEmail } from "../services/email.js";
 import { publish } from "../services/events.js";
 import { saveApiKey } from "../services/model-settings.js";
@@ -369,6 +370,47 @@ export async function tenantAdminOpsRoutes(app: App, h: OpsHelpers) {
       await resumeSubscription(ws.id, by(req), { actorType: "system", reason: why });
       await record(req, ws, why, { action: "billing.resumed", target: s.plan, title: "resumed your subscription; it renews as usual", href: "/settings/billing", audited: true });
       return { ok: true, cancelAtPeriodEnd: false };
+    }),
+  );
+
+  // ─── Worker versions, webhook deliveries, knowledge index ───
+
+  /** As the client's own "Restore" in Versions: puts a published version's graph back into the Worker. */
+  app.post("/internal/ops/tenants/:id/workers/:workerId/restore-version", { ...opts, schema: { ...opts.schema, params: z.object({ id, workerId: id }), body: z.object({ version: z.coerce.number().int().min(1), reason }) } }, async (req) =>
+    ops(async () => {
+      const ws = await writable(req.params.id);
+      const w = assertFound((await db.select().from(workers).where(and(eq(workers.id, req.params.workerId), eq(workers.workspaceId, ws.id))))[0], "Worker");
+      const [v] = await db.select().from(workerVersions).where(and(eq(workerVersions.workerId, w.id), eq(workerVersions.workspaceId, ws.id), eq(workerVersions.version, req.body.version)));
+      const snap = assertFound(v, "Version").snapshot as Partial<typeof workers.$inferSelect>;
+      await db.update(workers).set({ nodes: snap.nodes, edges: snap.edges, instructions: snap.instructions, apps: snap.apps, description: snap.description, updatedAt: new Date() }).where(eq(workers.id, w.id));
+      await record(req, ws, req.body.reason, { action: "worker.restored", target: `${w.name} → v${v.version}`, title: `restored the Worker ${w.name} to version ${v.version}`, href: `/workers/${w.id}` });
+      return { ok: true, version: v.version };
+    }),
+  );
+
+  /** Sends a failed webhook delivery again, through the same queue and signing as the first try. */
+  app.post("/internal/ops/tenants/:id/webhook-deliveries/:deliveryId/retry", { ...opts, schema: { ...opts.schema, params: z.object({ id, deliveryId: id }), body } }, async (req) =>
+    ops(async () => {
+      const ws = await writable(req.params.id);
+      const d = assertFound((await db.select().from(webhookDeliveries).where(and(eq(webhookDeliveries.id, req.params.deliveryId), eq(webhookDeliveries.workspaceId, ws.id))))[0], "Delivery");
+      if (d.status !== "failed") throw conflict(d.status === "delivered" ? "This delivery already succeeded" : "This delivery is still being sent");
+      const [hook] = await db.select({ url: webhooks.url, active: webhooks.active }).from(webhooks).where(eq(webhooks.id, d.webhookId));
+      if (!hook?.active) throw conflict("This webhook is turned off; turn it on before retrying its deliveries");
+      await db.update(webhookDeliveries).set({ status: "pending", lastError: null }).where(eq(webhookDeliveries.id, d.id));
+      await enqueue("webhook.deliver", { deliveryId: d.id }, { maxAttempts: 8 });
+      await record(req, ws, req.body.reason, { action: "webhook.retried", target: `${d.event} → ${hook.url}`, title: `retried a failed ${d.event} webhook delivery`, href: "/settings/developers" });
+      return { ok: true, status: "pending" };
+    }),
+  );
+
+  /** As Knowledge → "Reindex": embeds every chunk that isn't in the semantic index yet. */
+  app.post("/internal/ops/tenants/:id/knowledge/reindex", { ...opts, schema: { ...opts.schema, params: z.object({ id }), body } }, async (req, reply) =>
+    ops(async () => {
+      const ws = await writable(req.params.id);
+      if (!(await vectorsReady())) throw conflict("Semantic search isn't available on this deployment: enable pgvector and set VOYAGE_API_KEY or OPENAI_API_KEY");
+      await enqueue("kb.embed", { workspaceId: ws.id }, { maxAttempts: 5 });
+      await record(req, ws, req.body.reason, { action: "knowledge.reindexed", target: "knowledge index", title: "started reindexing this workspace's knowledge for search", href: "/knowledge" });
+      return reply.status(202).send({ queued: true });
     }),
   );
 

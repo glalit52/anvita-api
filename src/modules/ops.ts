@@ -10,7 +10,7 @@ import { config, modelProvider } from "../config.js";
 import { modelFor } from "../runtime/model.js";
 import { modelSettings, saveApiKey, validateApiKey } from "../services/model-settings.js";
 import { basePrice, createCheckout, discountFor, PACKS, priceFor, providers } from "../services/payments.js";
-import { reconcileWorkspace, verifyRazorpayCredits, verifyRazorpaySubscription, verifyStripeCheckout, type VerifyResult } from "../services/billing-verify.js";
+import { reconcileWorkspace, verifyRazorpayCredits, verifyRazorpayPlan, verifyRazorpaySubscription, verifyStripeCheckout, type VerifyResult } from "../services/billing-verify.js";
 import { newId } from "../lib/ids.js";
 import { auth } from "../plugins/auth.js";
 import { audit } from "../services/audit.js";
@@ -18,7 +18,7 @@ import { getBalance, grant, usageByDay } from "../services/credits.js";
 import { publish } from "../services/events.js";
 import { serializeInbox, serializeMessage } from "../services/serializers.js";
 import { FEATURE_LABEL, periodPrice, PLANS, usage } from "../services/plans.js";
-import { cancelSubscription, getSubscription, resumeSubscription, subscribe } from "../services/subscriptions.js";
+import { cancelSubscription, getSubscription, quotePlanChange, resumeSubscription, subscribe, undoScheduledChange } from "../services/subscriptions.js";
 import { billingProfile, GSTIN_RE, invoicePdf, listInvoices, serializeInvoice } from "../services/invoices.js";
 
 export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
@@ -95,6 +95,10 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
     trialEndsAt: s.trialEndsAt?.toISOString() ?? null,
     cancelAtPeriodEnd: s.cancelAtPeriodEnd,
     pendingPlan: s.pendingPlan,
+    scheduledPlan: s.scheduledPlan,
+    scheduledInterval: s.scheduledInterval,
+    /** Paid one period at a time (no automatic renewal): the customer renews from the billing page. */
+    prepaid: (s.provider === "razorpay" || s.provider === "stripe") && !s.providerRef && s.status !== "trialing",
   });
 
   // Public price list for the marketing site's /pricing page: no workspace data, safe to cache.
@@ -126,6 +130,13 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
   });
 
   app.post("/billing/subscription/cancel", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => serializeSub(await cancelSubscription(auth(req).workspaceId, auth(req).userName)));
+  /** What choosing a plan would do now: start now or at period end, the credit for unused time and the amount charged. */
+  app.get("/billing/quote", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], querystring: z.object({ plan: z.enum(["starter", "growth", "business", "enterprise"]), interval: z.enum(["month", "year"]).default("month") }) } }, async (req) => {
+    const q = await quotePlanChange(auth(req).workspaceId, req.query.plan, req.query.interval);
+    return { kind: q.kind, plan: q.plan, interval: q.interval, subtotal: q.subtotal, credit: q.credit, due: q.due, total: q.total, startsAt: q.startsAt.toISOString() };
+  });
+  /** Keep the current plan: drop a scheduled downgrade. */
+  app.delete("/billing/scheduled-change", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => serializeSub(await undoScheduledChange(auth(req).workspaceId, auth(req).userName)));
   app.post("/billing/subscription/resume", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => serializeSub(await resumeSubscription(auth(req).workspaceId, auth(req).userName)));
 
   app.get("/billing/invoices", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"] } }, async (req) => ({ data: (await listInvoices(auth(req).workspaceId)).map(serializeInvoice) }));
@@ -205,6 +216,12 @@ export const opsRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post("/billing/razorpay/subscription/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ subscriptionId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) }) } }, async (req) => {
     const a = auth(req);
     return verified(a.workspaceId, await verifyRazorpaySubscription(a.workspaceId, req.body));
+  });
+
+  /** Razorpay Checkout success handler for a prepaid plan (one period paid up front). */
+  app.post("/billing/razorpay/plan/verify", { preHandler: app.authorize("billing:manage"), schema: { tags: ["billing"], body: z.object({ orderId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) }) } }, async (req) => {
+    const a = auth(req);
+    return verified(a.workspaceId, await verifyRazorpayPlan(a.workspaceId, req.body));
   });
 
   /** Stripe Checkout redirected back with ?session_id=… (credit pack or subscription). */

@@ -1,4 +1,4 @@
-import type { Driver } from "../types.js";
+import { ConnectorError, type Driver } from "../types.js";
 
 const b64url = (s: string) => Buffer.from(s, "utf8").toString("base64url");
 const header = (v: string) => (/^[\x20-\x7e]*$/.test(v) ? v : `=?UTF-8?B?${Buffer.from(v, "utf8").toString("base64")}?=`);
@@ -65,8 +65,31 @@ export const googleDrivers: Record<string, Driver> = {
     return { sent: true };
   },
   "outlook.messages.search": async (i, { call }) => {
-    const r = await call<{ value: { subject: string; from?: { emailAddress: { address: string } }; receivedDateTime: string; bodyPreview: string }[] }>(`https://graph.microsoft.com/v1.0/me/messages?$top=${Math.min(Number(i.limit ?? 10), 25)}&$search=${encodeURIComponent(`"${String(i.query ?? "")}"`)}&$select=subject,from,receivedDateTime,bodyPreview`);
-    return { messages: r.value.map((m) => ({ subject: m.subject, from: m.from?.emailAddress.address, date: m.receivedDateTime, snippet: m.bodyPreview })) };
+    // Graph's $search takes one quoted phrase; a stray double quote would end it early.
+    const q = String(i.query ?? "").replace(/"/g, " ").trim();
+    const r = await call<{ value: { id: string; subject: string; from?: { emailAddress: { address: string } }; receivedDateTime: string; bodyPreview: string; hasAttachments?: boolean }[] }>(`https://graph.microsoft.com/v1.0/me/messages?$top=${Math.min(Number(i.limit ?? 10), 25)}&$search=${encodeURIComponent(`"${q}"`)}&$select=id,subject,from,receivedDateTime,bodyPreview,hasAttachments`);
+    return { messages: r.value.map((m) => ({ id: m.id, subject: m.subject, from: m.from?.emailAddress.address, date: m.receivedDateTime, snippet: m.bodyPreview, attachments: !!m.hasAttachments })) };
+  },
+  "outlook.messages.read": async (i, { call }) => {
+    const id = String(i.message_id ?? "");
+    if (!id) throw new ConnectorError("Outlook: message_id is required (from outlook_search)");
+    const m = await call<{ subject: string; from?: { emailAddress: { address: string; name?: string } }; toRecipients?: { emailAddress: { address: string } }[]; ccRecipients?: { emailAddress: { address: string } }[]; receivedDateTime: string; body?: { content?: string }; hasAttachments?: boolean; webLink?: string }>(
+      `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(id)}?$select=subject,from,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments,webLink`,
+      { headers: { Prefer: 'outlook.body-content-type="text"' } },
+    );
+    const addr = (l?: { emailAddress: { address: string } }[]) => (l ?? []).map((x) => x.emailAddress.address);
+    return { subject: m.subject, from: m.from?.emailAddress.address, to: addr(m.toRecipients), cc: addr(m.ccRecipients), date: m.receivedDateTime, body: String(m.body?.content ?? "").slice(0, 20_000), attachments: !!m.hasAttachments, link: m.webLink ?? null };
+  },
+  "outlook.events.list": async (i, { call }) => {
+    const days = Math.min(Math.max(Number(i.days ?? 7), 1), 60);
+    const now = new Date();
+    const r = await call<{ value: { subject?: string; start: { dateTime: string; timeZone: string }; end: { dateTime: string; timeZone: string }; attendees?: unknown[]; location?: { displayName?: string }; isOnlineMeeting?: boolean; onlineMeeting?: { joinUrl?: string } | null }[] }>(
+      `https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=${encodeURIComponent(now.toISOString())}&endDateTime=${encodeURIComponent(new Date(now.getTime() + days * 86400_000).toISOString())}&$orderby=start/dateTime&$top=50&$select=subject,start,end,attendees,location,isOnlineMeeting,onlineMeeting`,
+      { headers: { Prefer: 'outlook.timezone="UTC"' } },
+    );
+    // Graph returns UTC times without an offset when asked for UTC.
+    const utc = (t: string) => (/(?:[zZ]|[+-]\d\d:\d\d)$/.test(t) ? t : `${t.replace(/\.\d+$/, "")}Z`);
+    return { events: r.value.map((e) => ({ title: e.subject || "(no title)", start: utc(e.start.dateTime), end: utc(e.end.dateTime), attendees: e.attendees?.length ?? 0, location: e.location?.displayName || undefined, meeting: e.onlineMeeting?.joinUrl ?? undefined })) };
   },
 };
 

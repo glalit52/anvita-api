@@ -18,11 +18,14 @@ const GOOGLE = (scopes: string[]): AppConnector["oauth"] => ({
   extraAuthParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
 });
 
+const msTenant = () => process.env.MICROSOFT_TENANT || "common";
 const MICROSOFT = (scopes: string[]): AppConnector["oauth"] => ({
   env: "MICROSOFT",
-  authorizeUrl: () => `https://login.microsoftonline.com/${process.env.MICROSOFT_TENANT ?? "common"}/oauth2/v2.0/authorize`,
-  tokenUrl: () => `https://login.microsoftonline.com/${process.env.MICROSOFT_TENANT ?? "common"}/oauth2/v2.0/token`,
+  authorizeUrl: () => `https://login.microsoftonline.com/${msTenant()}/oauth2/v2.0/authorize`,
+  tokenUrl: () => `https://login.microsoftonline.com/${msTenant()}/oauth2/v2.0/token`,
   scopes: ["offline_access", "User.Read", ...scopes],
+  // Let the person pick which Microsoft account to connect, not only the one the browser is signed in to.
+  extraAuthParams: { prompt: "select_account" },
 });
 
 export const CONNECTORS: AppConnector[] = [
@@ -51,7 +54,7 @@ export const CONNECTORS: AppConnector[] = [
 
   // ─── Microsoft 365 ───
   { appId: "outlook", oauth: MICROSOFT(["Mail.Send", "Mail.Read", "Calendars.Read"]), headers: bearer, test: async (call) => `Connected as ${(await call<{ userPrincipalName: string }>("https://graph.microsoft.com/v1.0/me")).userPrincipalName}` },
-  { appId: "teams", oauth: MICROSOFT(["ChannelMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "Chat.ReadWrite"]), headers: bearer, test: async (call) => `Member of ${(await call<{ value: unknown[] }>("https://graph.microsoft.com/v1.0/me/joinedTeams")).value.length} teams` },
+  { appId: "teams", oauth: MICROSOFT(["ChannelMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All"]), headers: bearer, test: async (call) => `Member of ${(await call<{ value: unknown[] }>("https://graph.microsoft.com/v1.0/me/joinedTeams")).value.length} teams` },
 
   // ─── Communication ───
   {

@@ -5,7 +5,7 @@ import { payments, subscriptions } from "../db/schema.js";
 import { hmacSha256, safeEqual } from "../lib/crypto.js";
 import { badRequest, notFound } from "../lib/errors.js";
 import { confirmRazorpayOrder, confirmStripeCreditSession, providers, stripeGet, verifyRazorpayPayment, type PaymentStatus, type StripeCheckoutSession } from "./payments.js";
-import { applyStripeSubscription, clearPendingCheckout, confirmRazorpaySubscription, getSubscription, type StripeSubscription } from "./subscriptions.js";
+import { applyStripeSubscription, clearPendingCheckout, confirmRazorpayPlanOrder, confirmRazorpaySubscription, getSubscription, type StripeSubscription } from "./subscriptions.js";
 
 /**
  * Payment confirmation that doesn't depend on provider webhooks. The browser reports a finished
@@ -42,6 +42,14 @@ export async function verifyRazorpaySubscription(workspaceId: string, b: { subsc
   if (!providers().razorpay) throw badRequest("Razorpay isn't configured on this server");
   if (!verifyRazorpaySubscriptionSignature(b.subscriptionId, b.paymentId, b.signature)) throw badRequest("Payment signature didn't verify");
   const r = await confirmRazorpaySubscription(workspaceId, b.subscriptionId, b.paymentId);
+  return { kind: "subscription", status: r.status, plan: r.plan };
+}
+
+/** Razorpay Checkout returned for a prepaid plan (one month or year paid up front). */
+export async function verifyRazorpayPlan(workspaceId: string, b: { orderId: string; paymentId: string; signature: string }): Promise<VerifyResult> {
+  if (!providers().razorpay) throw badRequest("Razorpay isn't configured on this server");
+  if (!verifyRazorpayPayment(b.orderId, b.paymentId, b.signature)) throw badRequest("Payment signature didn't verify");
+  const r = await confirmRazorpayPlanOrder(workspaceId, b.orderId, b.paymentId);
   return { kind: "subscription", status: r.status, plan: r.plan };
 }
 
@@ -97,6 +105,7 @@ async function confirmPendingCheckout(workspaceId: string, ref: string) {
   const [provider, id] = ref.split(/:(.*)/s);
   if (provider === "stripe" && providers().stripe) return confirmStripeSession(workspaceId, await stripeSession(id));
   if (provider === "razorpay" && providers().razorpay) return confirmRazorpaySubscription(workspaceId, id);
+  if (provider === "razorpay_order" && providers().razorpay) return confirmRazorpayPlanOrder(workspaceId, id);
   return null;
 }
 

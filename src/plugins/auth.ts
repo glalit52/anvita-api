@@ -112,7 +112,9 @@ async function resolve(req: FastifyRequest, requireWorkspace: boolean): Promise<
   if (!user) throw unauthorized("User no longer exists");
   if (user.blockedAt) throw new AppError(403, "account_blocked", "This account has been blocked. Contact support@anvita.ai.");
 
-  const wanted = req.headers["x-workspace-id"];
+  // EventSource can't send the workspace header either: SSE endpoints take ?workspace_id=.
+  const fromQuery = (req.query as Record<string, unknown> | undefined)?.workspace_id;
+  const wanted = req.headers["x-workspace-id"] ?? (typeof fromQuery === "string" && req.url.includes("/stream") ? fromQuery : undefined);
   const where = typeof wanted === "string" && wanted
     ? and(eq(memberships.userId, userId), eq(memberships.workspaceId, wanted), eq(memberships.status, "active"))
     : and(eq(memberships.userId, userId), eq(memberships.status, "active"));
