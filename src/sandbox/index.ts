@@ -213,8 +213,8 @@ function remoteChild(language: SandboxLanguage): SandboxChild {
   });
   sock.on("close", () => {
     if (!ended) {
-      stderr.write("Lost the connection to the sandbox service\n");
-      end(null, "SIGKILL");
+      stderr.write("Lost the connection to the code sandbox service (it restarted, or SANDBOX_TOKEN doesn't match)\n");
+      end(1, null);
     }
   });
   sock.write(`${JSON.stringify({ auth: config.SANDBOX_TOKEN, language })}\n`);
@@ -254,7 +254,8 @@ export async function pingSandboxService(timeoutMs = 5000): Promise<{ ok: boolea
 // ─── Run ───────────────────────────────────────────────────────────────────────
 
 export function sandboxAvailable() {
-  return sandboxProvider() !== "disabled";
+  const p = sandboxProvider();
+  return p === "remote" ? !!(config.SANDBOX_URL && config.SANDBOX_TOKEN) : p !== "disabled";
 }
 
 export async function runInSandbox(req: SandboxRequest): Promise<SandboxResult> {
