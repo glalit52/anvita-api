@@ -154,6 +154,15 @@ async function main() {
   const workerPausedId = await worker(kesarId, owner, "GST filing assistant", "paused");
   const runId = newId("run");
   await db.insert(S.runs).values({ id: runId, workspaceId: kesarId, kind: "worker", workerId: workerLiveId, workerVersion: 1, trigger: "manual", status: "queued", createdBy: owner.userId, createdByName: owner.name, input: { note: "E2E fixture run" } });
+  // A finished run with a step timeline, and an approval it is waiting on, for the console's run and approval views.
+  const doneRunId = newId("run");
+  const started = new Date(Date.now() - 60_000);
+  await db.insert(S.runs).values({ id: doneRunId, workspaceId: kesarId, kind: "worker", workerId: workerLiveId, workerVersion: 1, trigger: "manual", status: "succeeded", createdBy: owner.userId, createdByName: owner.name, creditsUsed: 14, stepsCount: 2, input: { note: "E2E fixture run" }, startedAt: started, endedAt: new Date(started.getTime() + 9_000) });
+  await db.insert(S.runSteps).values([
+    { id: newId("stp"), runId: doneRunId, workspaceId: kesarId, seq: 1, kind: "llm", name: "model.turn", label: "Model turn 1", status: "done", model: "claude-sonnet-5-5", tokens: { input_tokens: 1800, output_tokens: 420 }, credits: 10, input: { fixture: true }, output: { fixture: true }, startedAt: started, endedAt: new Date(started.getTime() + 6_000) },
+    { id: newId("stp"), runId: doneRunId, workspaceId: kesarId, seq: 2, kind: "tool", name: "hubspot.deals.list", label: "List open deals", appId: "hubspot", status: "done", credits: 4, input: { fixture: true }, output: { fixture: true }, startedAt: new Date(started.getTime() + 6_000), endedAt: new Date(started.getTime() + 9_000) },
+  ]);
+  await db.insert(S.approvals).values({ id: newId("apr"), workspaceId: kesarId, runId, title: "Raise PO-7781 for ₹2,40,000", action: "erp.purchase_orders.create", appId: "kesar-erp", requestedBy: { type: "worker", name: "PO reconciler" }, onBehalfOf: owner.name, reason: "E2E fixture approval", risk: "high", preview: { fixture: true }, expiresAt: new Date(Date.now() + 2 * 86_400_000) });
 
   const connectionId = newId("con");
   await db.insert(S.connections).values({ id: connectionId, workspaceId: kesarId, appId: "hubspot", scope: "workspace", connectedByName: owner.name, status: "healthy", mode: "live", account: "kesarfoods.hubspot.test", statusDetail: "Verified (E2E fixture)", credentialsEnc: encrypt(JSON.stringify({ kind: "api_key", fields: { token: "e2e-fixture-not-a-real-token" } })) });
@@ -171,6 +180,14 @@ async function main() {
   await audit({ workspaceId: kesarId, actor: owner.name, actorId: owner.userId, action: "api_key.created", target: "ERP sync (all)" });
   const webhookId = newId("whk");
   await db.insert(S.webhooks).values({ id: webhookId, workspaceId: kesarId, url: "https://hooks.e2e-kesar.test/medha", events: ["run.completed", "run.failed"], secret: `whsec_${randomString(32)}`, active: true });
+  const failedDeliveryId = newId("whd");
+  await db.insert(S.webhookDeliveries).values({ id: failedDeliveryId, webhookId, workspaceId: kesarId, event: "run.failed", payload: { fixture: true }, status: "failed", attempts: 8, responseCode: 503, lastError: "HTTP 503" });
+  // Knowledge: one base with a document and a source that fails to sync.
+  const kbId = newId("kb");
+  await db.insert(S.knowledgeBases).values({ id: kbId, workspaceId: kesarId, name: "Supplier contracts", usedBy: [workerLiveId] });
+  const kbSourceId = newId("kbs");
+  await db.insert(S.kbSources).values({ id: kbSourceId, kbId, workspaceId: kesarId, appId: "gdrive", label: "Contracts folder", status: "error", error: "Google Drive access was revoked" });
+  await db.insert(S.kbDocuments).values({ id: newId("doc"), kbId, workspaceId: kesarId, sourceId: kbSourceId, title: "Master supply agreement", bytes: 48_000, chunks: 12 });
   // createWorkspace adds the default policies; this one is an approval policy the tests can toggle.
   const policyId = newId("pol");
   await db.insert(S.policies).values({ id: policyId, workspaceId: kesarId, name: "Purchase orders above ₹1,00,000", appliesTo: "erp.purchase_orders.create", condition: "amount > 100000", effect: "approve", approvers: "Admin", enabled: true, priority: 15 });
@@ -192,7 +209,7 @@ async function main() {
 
   const out = {
     workspaces: {
-      kesar: { id: kesarId, name: KESAR.name, ownerEmail: owner.email, members, workerLiveId, workerPausedId, runId, connectionId, mcpServerId, customApiId, channelId, apiKeyId, webhookId, policyId },
+      kesar: { id: kesarId, name: KESAR.name, ownerEmail: owner.email, members, workerLiveId, workerPausedId, runId, doneRunId, connectionId, mcpServerId, customApiId, channelId, apiKeyId, webhookId, failedDeliveryId, kbId, kbSourceId, policyId },
       nilgiri: { id: nilgiriId, name: NILGIRI.name, ownerEmail: nOwner.email, workerLiveId: nilgiriWorker },
     },
   };

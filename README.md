@@ -277,10 +277,13 @@ is a 404), answers 409 for an invalid state, writes the workspace's audit log an
 | `POST /members/:memberId/{deactivate,reactivate,remove,resend-invite,sign-out}` | owner can't be deactivated or removed; `resend-invite` (invited only) → `{ inviteLink, emailSent }`; `sign-out` revokes the person's sessions |
 | `POST /transfer-ownership` | `{ memberId }` (an active member who has signed in; the previous owner becomes admin) |
 | `POST /workers/:workerId/{pause,resume}` | |
+| `POST /workers/:workerId/restore-version` | `{ version }`: like Versions → Restore, puts a published version's graph back |
 | `POST /runs/:runId/cancel` | queued or running runs only, through the same cancellation as `POST /v1/runs/:id/cancel` |
 | `POST /connections/:connectionId/{disconnect,force-reauth}` | |
 | `POST /{mcp-servers,custom-apis,channels,webhooks,policies}/:id/{enable,disable}` | |
 | `POST /api-keys/:keyId/revoke`, `/sso/unenforce`, `/scim-token/revoke`, `/model-key/remove` | |
+| `POST /webhook-deliveries/:deliveryId/retry` | failed deliveries of an active webhook only; sent again through the job queue with the same signing |
+| `POST /knowledge/reindex` | `202`; like Knowledge → Reindex (409 when semantic search isn't available) |
 | `POST /subscription/{cancel,resume}` | cancel at the end of the period (not on a trial or the free plan); resume clears it |
 | `POST /exports` → `{ id }`; `GET /exports` | the Settings → Export JSON, built by a job and emailed to the owner; status `queued`, `ready` (built, not emailed), `delivered` or `failed` |
 | `GET /audit/verify` | `{ ok, checked }` for the workspace's hash-chained audit log |
