@@ -101,8 +101,9 @@ export const extraDrivers: Record<string, Driver> = {
   "okta.groups.add_user": async (i, { call }) => {
     const user = await call<{ id: string; profile: { login: string } }>(`https://{domain}/api/v1/users/${encodeURIComponent(String(i.user))}`);
     const groups = await call<{ id: string; profile: { name: string } }[]>(`https://{domain}/api/v1/groups?q=${encodeURIComponent(String(i.group))}&limit=5`);
-    const g = groups.find((x) => x.profile.name.toLowerCase() === String(i.group).toLowerCase()) ?? groups[0];
-    if (!g) throw new ConnectorError(`Okta group "${i.group}" not found`);
+    // Exact name only: a near match could grant access to the wrong group.
+    const g = groups.find((x) => x.profile.name.toLowerCase() === String(i.group).trim().toLowerCase());
+    if (!g) throw new ConnectorError(`Okta group "${i.group}" not found${groups.length ? ` — did you mean ${groups.map((x) => `"${x.profile.name}"`).join(", ")}?` : ""}`);
     await call(`https://{domain}/api/v1/groups/${g.id}/users/${user.id}`, { method: "PUT" });
     return { added: true, user: user.profile.login, group: g.profile.name };
   },

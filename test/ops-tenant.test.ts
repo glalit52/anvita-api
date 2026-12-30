@@ -67,7 +67,8 @@ describe("internal ops API: tenant admin", () => {
     expect(full.body.error).toMatchObject({ code: "plan_limit", message: expect.stringMatching(/Starter plan includes 3 members/) });
 
     const trail = await actions(s);
-    const invited = trail.find((e) => e.action === "member.invited");
+    // Both Priya and Third were invited; pick Priya's entry rather than relying on row order.
+    const invited = trail.find((e) => e.action === "member.invited" && e.target.includes("priya@acme.in"));
     expect(invited).toMatchObject({ actor: "Medha · Aarav", target: expect.stringContaining("priya@acme.in as builder · Customer asked") });
     expect((await notifications(s)).some((n) => n.title.startsWith("Medha support invited priya@acme.in"))).toBe(true);
   });
