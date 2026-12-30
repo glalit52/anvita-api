@@ -118,17 +118,14 @@ const schema = z.object({
   OPENAI_API_KEY: z.string().optional(),
 
   /**
-   * Code sandbox. "remote" sends each step to the sandbox service (sandbox/server.mjs) at
-   * SANDBOX_URL — the default whenever SANDBOX_URL is set, and what Railway uses. "docker" runs
-   * each step in a throwaway container (no network, read-only root, CPU/memory/pid limits) and is
-   * the production default otherwise. "process" runs a local interpreter in a network-less user
-   * namespace with rlimits — for development only. "disabled" turns code off.
+   * Code sandbox. "docker" runs each step in a throwaway container (no network, read-only root,
+   * CPU/memory/pid limits) and is the production default. "process" runs the interpreter inside
+   * this container: as root (Railway, or any host without Docker) each step gets its own throwaway
+   * user id, no network and CPU/memory/file/process limits, and production refuses to run code
+   * without that isolation; as a normal user (development) it's a network-less namespace with
+   * limits. "disabled" turns code off.
    */
-  SANDBOX_PROVIDER: z.enum(["remote", "docker", "process", "disabled"]).optional(),
-  /** The sandbox service, e.g. tcp://medha-sandbox.railway.internal:7070. */
-  SANDBOX_URL: z.string().regex(/^tcp:\/\/[^/]+:\d+\/?$/, "Use tcp://host:port").optional(),
-  /** Shared secret the sandbox service checks (at least 32 characters). */
-  SANDBOX_TOKEN: z.string().min(32).optional(),
+  SANDBOX_PROVIDER: z.enum(["docker", "process", "disabled"]).optional(),
   SANDBOX_IMAGE: z.string().default("anvita-sandbox:latest"),
   SANDBOX_DOCKER_BIN: z.string().default("docker"),
   SANDBOX_TIMEOUT_MS: z.coerce.number().int().default(120_000),
@@ -172,8 +169,8 @@ export function embeddingsProvider(): "voyage" | "openai" | "hash" | "none" {
   return config.NODE_ENV === "production" ? "none" : "hash";
 }
 
-export function sandboxProvider(): "remote" | "docker" | "process" | "disabled" {
-  return config.SANDBOX_PROVIDER ?? (config.SANDBOX_URL ? "remote" : config.NODE_ENV === "production" ? "docker" : "process");
+export function sandboxProvider(): "docker" | "process" | "disabled" {
+  return config.SANDBOX_PROVIDER ?? (config.NODE_ENV === "production" ? "docker" : "process");
 }
 
 export function modelProvider(): "anthropic" | "scripted" {
