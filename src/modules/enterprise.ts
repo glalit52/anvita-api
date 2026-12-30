@@ -5,7 +5,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { XMLParser } from "fast-xml-parser";
 import { z } from "zod";
 import { config } from "../config.js";
-import { db } from "../db/client.js";
+import { db, withoutTenant } from "../db/client.js";
 import { memberships, refreshTokens, ssoConfigs, users, workspaces } from "../db/schema.js";
 import { sha256 } from "../lib/crypto.js";
 import { dnsTxt } from "../lib/dns-txt.js";
@@ -149,11 +149,12 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
       throw badRequest(`No matching TXT record yet. Add a TXT record named ${TXT_HOST}.${domain} with the value ${expected}. DNS changes usually show within minutes, but can take up to 48 hours.`);
     }
     // DNS proves control today: a workspace that verified the domain earlier loses it (each workspace's value differs).
-    const previous = await db.select().from(ssoConfigs).where(and(ne(ssoConfigs.workspaceId, a.workspaceId), arrayContains(ssoConfigs.verifiedDomains, [domain])));
+    // Other workspaces' rows sit behind row-level security, so this step runs outside the request's tenant scope.
+    const previous = await withoutTenant(() => db.select().from(ssoConfigs).where(and(ne(ssoConfigs.workspaceId, a.workspaceId), arrayContains(ssoConfigs.verifiedDomains, [domain]))));
     for (const p of previous) {
       const left = p.verifiedDomains.filter((d) => d !== domain);
-      await db.update(ssoConfigs).set({ verifiedDomains: left, enforced: p.enforced && left.length > 0, updatedAt: new Date() }).where(eq(ssoConfigs.workspaceId, p.workspaceId));
-      await audit({ workspaceId: p.workspaceId, actor: "Medha", actorType: "system", action: "sso.domain_unverified", target: `${domain} (verified by another workspace's DNS record)` });
+      await withoutTenant(() => db.update(ssoConfigs).set({ verifiedDomains: left, enforced: p.enforced && left.length > 0, updatedAt: new Date() }).where(eq(ssoConfigs.workspaceId, p.workspaceId)));
+      await withoutTenant(() => audit({ workspaceId: p.workspaceId, actor: "Medha", actorType: "system", action: "sso.domain_unverified", target: `${domain} (verified by another workspace's DNS record)` }));
     }
     const [row] = await db.update(ssoConfigs).set({ verifiedDomains: sql`array_append(array_remove(${ssoConfigs.verifiedDomains}, ${domain}), ${domain})`, updatedAt: new Date() }).where(eq(ssoConfigs.workspaceId, a.workspaceId)).returning();
     await audit({ workspaceId: a.workspaceId, actor: a.userName, actorId: a.userId, action: "sso.domain_verified", target: domain, ip: req.ip });
@@ -189,7 +190,8 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
       for (const d of domains) if (CONSUMER.has(d)) throw badRequest(`${d} is a public email domain and can't be routed to your IdP`);
       // Listing a domain claims nothing: only one verified elsewhere blocks it (so nobody can squat one).
       if (domains.length) {
-        const [taken] = await db.select({ ws: ssoConfigs.workspaceId }).from(ssoConfigs).where(and(ne(ssoConfigs.workspaceId, a.workspaceId), arrayOverlaps(ssoConfigs.verifiedDomains, domains)));
+        // Other workspaces' rows sit behind row-level security: look outside the request's tenant scope.
+        const [taken] = await withoutTenant(() => db.select({ ws: ssoConfigs.workspaceId }).from(ssoConfigs).where(and(ne(ssoConfigs.workspaceId, a.workspaceId), arrayOverlaps(ssoConfigs.verifiedDomains, domains))));
         if (taken) throw conflict("One of these domains is already verified by another workspace");
       }
       // Removing a domain drops its verification.
