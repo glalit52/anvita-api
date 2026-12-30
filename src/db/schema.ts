@@ -58,8 +58,10 @@ export const users = pgTable("users", {
   lastActiveAt: ts("last_active_at"),
   /** Null until the person clicks the link emailed to them; they can't sign in before that. */
   emailVerifiedAt: ts("email_verified_at"),
+  /** Sign in with Microsoft: `<tenant id>:<object id>`, Microsoft's stable ID for the person. */
+  microsoftId: text("microsoft_id"),
   createdAt: createdAt(),
-}, (t) => [uniqueIndex("users_email_uq").on(sql`lower(${t.email})`)]);
+}, (t) => [uniqueIndex("users_email_uq").on(sql`lower(${t.email})`), uniqueIndex("users_microsoft_id_uq").on(t.microsoftId).where(sql`${t.microsoftId} IS NOT NULL`)]);
 
 export const workspaces = pgTable("workspaces", {
   id: text("id").primaryKey(),

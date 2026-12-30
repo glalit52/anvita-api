@@ -16,7 +16,12 @@ import { randomString } from "../lib/ids.js";
 
 export type SsoProvider = "google" | "microsoft";
 
-const tenant = () => process.env.MICROSOFT_LOGIN_TENANT || process.env.MICROSOFT_TENANT || "common";
+/** Microsoft's tenant for personal accounts (outlook.com, hotmail.com, live.com). */
+export const MSA_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
+/** The tenant of whichever Microsoft client sign-in uses: a single-tenant app only works on its own tenant. */
+const tenant = () => (ssoCredentials("microsoft").source === "login" ? process.env.MICROSOFT_LOGIN_TENANT : process.env.MICROSOFT_TENANT) || "common";
+/** A tenant ID pinned in the setting (rather than common / organizations / consumers) limits sign-in to it. */
+const pinnedTenant = () => (/^[0-9a-f-]{36}$/i.test(tenant()) ? tenant().toLowerCase() : null);
 const PROVIDERS = {
   google: { env: "GOOGLE", authorize: () => "https://accounts.google.com/o/oauth2/v2/auth", token: () => "https://oauth2.googleapis.com/token", jwks: "https://www.googleapis.com/oauth2/v3/certs", issuer: (iss: string) => iss === "https://accounts.google.com" || iss === "accounts.google.com" },
   microsoft: {
@@ -53,7 +58,23 @@ export async function ssoStartUrl(p: SsoProvider, redirect: string) {
   return `${PROVIDERS[p].authorize()}?${params}`;
 }
 
-export interface SsoIdentity { email: string; name: string; provider: SsoProvider; redirect: string }
+export interface SsoIdentity {
+  email: string;
+  name: string;
+  provider: SsoProvider;
+  redirect: string;
+  /**
+   * Whether the provider vouches that this person owns `email`. Google: `email_verified`.
+   * Microsoft: personal accounts, or a work account whose email domain the tenant has proven
+   * it owns (`xms_edov`). Any tenant admin can type any address into a user's email field, so an
+   * unvouched Microsoft email must never open an existing account (the "nOAuth" takeover).
+   */
+  emailTrusted: boolean;
+  /** Microsoft's stable ID for the person, `<tenant id>:<object id>`; null for Google. */
+  subject: string | null;
+}
+
+const truthy = (v: unknown) => v === true || v === 1 || v === "1" || v === "true";
 
 export async function ssoFinish(p: SsoProvider, code: string, state: string): Promise<SsoIdentity> {
   let st: { p: string; nonce: string; redirect: string };
@@ -71,8 +92,21 @@ export async function ssoFinish(p: SsoProvider, code: string, state: string): Pr
   const { payload } = await jwtVerify(t.id_token, jwks.get(p)!, { audience: c.id });
   if (!PROVIDERS[p].issuer(String(payload.iss))) throw badRequest("Unexpected token issuer");
   if (payload.nonce !== st.nonce) throw badRequest("Sign-in response didn't match this request");
-  const email = String(payload.email ?? (p === "microsoft" ? payload.preferred_username : "") ?? "").toLowerCase();
-  if (!email || !email.includes("@")) throw badRequest("Your account didn't share an email address");
-  if (p === "google" && payload.email_verified !== true) throw badRequest("Your Google email address isn't verified");
-  return { email, name: String(payload.name ?? email.split("@")[0]), provider: p, redirect: st.redirect };
+  const name = (email: string) => String(payload.name ?? email.split("@")[0]);
+  if (p === "google") {
+    const email = String(payload.email ?? "").toLowerCase();
+    if (!email.includes("@")) throw badRequest("Your account didn't share an email address");
+    if (payload.email_verified !== true) throw badRequest("Your Google email address isn't verified");
+    return { email, name: name(email), provider: p, redirect: st.redirect, emailTrusted: true, subject: null };
+  }
+  // Microsoft: the issuer must be the tenant the token names, and a pinned tenant must match.
+  const tid = String(payload.tid ?? "").toLowerCase();
+  const oid = String(payload.oid ?? "").toLowerCase();
+  if (!tid || !oid || String(payload.iss).toLowerCase() !== `https://login.microsoftonline.com/${tid}/v2.0`) throw badRequest("Unexpected token issuer");
+  const pinned = pinnedTenant();
+  if (pinned && tid !== pinned) throw badRequest("This Microsoft account belongs to an organization that can't sign in here");
+  const personal = tid === MSA_TENANT;
+  const email = String(payload.email ?? (personal ? payload.preferred_username : "") ?? "").toLowerCase();
+  if (!email.includes("@")) throw badRequest("Your Microsoft account didn't share an email address. Ask your Microsoft admin to set your email, or sign in with your password.");
+  return { email, name: name(email), provider: p, redirect: st.redirect, emailTrusted: personal || truthy(payload.xms_edov), subject: `${tid}:${oid}` };
 }

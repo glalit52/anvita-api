@@ -265,15 +265,23 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       req.log.warn({ err: e }, "sso failed");
       return fail((e as Error).message);
     }
-    let [u] = await db.select().from(users).where(eq(users.email, id.email));
+    // Microsoft: find the person by Microsoft's stable ID first; an email Microsoft doesn't vouch
+    // for may create a new account (confirmed by Medha's own email link) but never opens one.
+    let [u] = id.subject ? await db.select().from(users).where(eq(users.microsoftId, id.subject)) : [];
+    if (!u) {
+      [u] = await db.select().from(users).where(eq(users.email, id.email));
+      if (u && !id.emailTrusted) return fail("Microsoft didn't confirm that you own this email address, so it can't open your existing Medha account. Sign in with your password instead, or ask your Microsoft admin to verify your company's email domain.");
+      if (u && id.subject && !u.microsoftId) [u] = await db.update(users).set({ microsoftId: id.subject }).where(eq(users.id, u.id)).returning();
+    }
     let workspaceId: string | null = null;
     if (!u) {
+      if (!config.SIGNUP_ENABLED && !id.emailTrusted) return fail("Microsoft didn't confirm that you own this email address. Ask your Microsoft admin to verify your company's email domain, or ask a Medha admin for an invite.");
       if (!config.SIGNUP_ENABLED) {
         const [invited] = await db.select().from(memberships).where(and(eq(memberships.email, id.email), eq(memberships.status, "invited")));
         if (!invited) return fail("No Medha account for this email — ask an admin for an invite");
       }
       const userId = newId("usr");
-      [u] = await db.insert(users).values({ id: userId, email: id.email, name: id.name, emailVerifiedAt: initialVerifiedAt(), lastActiveAt: new Date() }).returning();
+      [u] = await db.insert(users).values({ id: userId, email: id.email, name: id.name, microsoftId: id.subject, emailVerifiedAt: initialVerifiedAt(), lastActiveAt: new Date() }).returning();
     }
     if (u.blockedAt) return fail("This account has been blocked. Contact support@anvita.ai.");
     // Google and Microsoft sign-ins confirm the address with Medha's own email link too; the
@@ -282,8 +290,9 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       const p = verificationPending(u, (await sendVerificationEmail(u, req.log, "signup")).sent);
       return reply.redirect(`${config.WEB_URL}/verify-email?${new URLSearchParams({ email: p.email, sent: p.emailSent ? "1" : "0", delivery: p.delivery })}`);
     }
-    // Pending invites for this (verified) email are accepted automatically.
-    await db.update(memberships).set({ userId: u.id, status: "active", sso: true, inviteTokenHash: null, lastActiveAt: new Date() }).where(and(eq(memberships.email, id.email), eq(memberships.status, "invited")));
+    // Pending invites for this (verified) email are accepted automatically, but only when the
+    // provider vouches for the address; otherwise Medha's own email link accepts them.
+    if (id.emailTrusted) await db.update(memberships).set({ userId: u.id, status: "active", sso: true, inviteTokenHash: null, lastActiveAt: new Date() }).where(and(eq(memberships.email, id.email), eq(memberships.status, "invited")));
     const [m] = await db.select().from(memberships).where(and(eq(memberships.userId, u.id), eq(memberships.status, "active")));
     if (!m) {
       const domain = id.email.split("@")[1];

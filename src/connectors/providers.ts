@@ -18,11 +18,14 @@ const GOOGLE = (scopes: string[]): AppConnector["oauth"] => ({
   extraAuthParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
 });
 
+const msTenant = () => process.env.MICROSOFT_TENANT || "common";
 const MICROSOFT = (scopes: string[]): AppConnector["oauth"] => ({
   env: "MICROSOFT",
-  authorizeUrl: () => `https://login.microsoftonline.com/${process.env.MICROSOFT_TENANT ?? "common"}/oauth2/v2.0/authorize`,
-  tokenUrl: () => `https://login.microsoftonline.com/${process.env.MICROSOFT_TENANT ?? "common"}/oauth2/v2.0/token`,
+  authorizeUrl: () => `https://login.microsoftonline.com/${msTenant()}/oauth2/v2.0/authorize`,
+  tokenUrl: () => `https://login.microsoftonline.com/${msTenant()}/oauth2/v2.0/token`,
   scopes: ["offline_access", "User.Read", ...scopes],
+  // Let the person pick which Microsoft account to connect, not only the one the browser is signed in to.
+  extraAuthParams: { prompt: "select_account" },
 });
 
 export const CONNECTORS: AppConnector[] = [

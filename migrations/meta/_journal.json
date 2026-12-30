@@ -176,6 +176,13 @@
       "when": 1800720000000,
       "tag": "0024_two_step_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1800806400000,
+      "tag": "0025_microsoft_identity",
+      "breakpoints": true
     }
   ]
 }
