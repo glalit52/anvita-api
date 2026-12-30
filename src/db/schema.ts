@@ -645,7 +645,7 @@ export const creditLedger = pgTable("credit_ledger", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   delta: integer("delta").notNull(),
-  reason: text("reason").$type<"plan_grant" | "topup" | "usage" | "adjustment" | "refund">().notNull(),
+  reason: text("reason").$type<"plan_grant" | "topup" | "usage" | "adjustment" | "refund" | "expiry">().notNull(),
   refType: text("ref_type"),
   refId: text("ref_id"),
   meta: jsonb("meta"),

@@ -111,18 +111,17 @@ describe("payment verification without webhooks", () => {
     const meta = { workspaceId: s.workspaceId, plan: "growth", interval: "month" };
     const sub = (invoice: object) => ({ id: "sub_v", status: "active", metadata: meta, latest_invoice: invoice });
     const p1 = { start: Math.floor(Date.now() / 1000), end: Math.floor(Date.now() / 1000) + 30 * 86400 };
-    const before = await credits(api);
 
     stripe().intercept({ path: starts("/v1/checkout/sessions/cs_sub_v"), method: "GET" }).reply(200, { id: "cs_sub_v", mode: "subscription", status: "complete", payment_status: "paid", metadata: meta, subscription: sub({ id: "in_v1", status: "paid", lines: { data: [{ period: p1 }] } }) }, json);
     const r = (await api.post("/v1/billing/stripe/verify", { sessionId: "cs_sub_v" })).body;
     expect(r).toMatchObject({ kind: "subscription", status: "paid", plan: "growth" });
     expect(r.subscription).toMatchObject({ plan: "growth", status: "active", provider: "stripe", pendingPlan: null });
-    expect(r.balance.creditsTotal).toBe(before + planById.growth.credits);
+    expect(r.balance.creditsTotal).toBe(planById.growth.credits);
 
     // The same invoice through the webhook is a no-op.
     const hook = { type: "invoice.paid", data: { object: { id: "in_v1", subscription: "sub_v", subscription_details: { metadata: meta }, lines: { data: [{ period: p1 }] } } } };
     expect((await signed("/v1/hooks/stripe", hook, stripeSig)).statusCode).toBe(200);
-    expect(await credits(api)).toBe(before + planById.growth.credits);
+    expect(await credits(api)).toBe(planById.growth.credits);
     expect((await api.get("/v1/billing/invoices")).body.data).toHaveLength(1);
 
     // The period ends and no webhook arrives: the billing cycle asks Stripe and finds the renewal.
@@ -132,7 +131,8 @@ describe("payment verification without webhooks", () => {
     await billingCycle();
     expect((await api.get("/v1/billing/plans")).body.subscription).toMatchObject({ plan: "growth", status: "active", provider: "stripe" });
     expect((await api.get("/v1/billing/invoices")).body.data).toHaveLength(2);
-    expect(await credits(api)).toBe(before + 2 * planById.growth.credits);
+    // A new period: last month's unused plan credits ended, this month's arrived.
+    expect(await credits(api)).toBe(planById.growth.credits);
   });
 
   it("Razorpay subscription: the Checkout handler's payment activates the plan once", async () => {
@@ -143,7 +143,6 @@ describe("payment verification without webhooks", () => {
     expect((await api.post("/v1/billing/subscribe", { plan: "business", interval: "year", provider: "razorpay" })).body).toMatchObject({ mode: "checkout", subscriptionId: "sub_rv" });
     const notes = { workspaceId: s.workspaceId, plan: "business", interval: "year" };
     const now = Math.floor(Date.now() / 1000);
-    const before = await credits(api);
 
     expect((await api.post("/v1/billing/razorpay/subscription/verify", { subscriptionId: "sub_rv", paymentId: "pay_rv", signature: "forged" })).status).toBe(400);
     rzp().intercept({ path: "/v1/subscriptions/sub_rv", method: "GET" }).reply(200, { id: "sub_rv", status: "active", notes, current_start: now, current_end: now + 365 * 86400 }, json);
@@ -151,12 +150,12 @@ describe("payment verification without webhooks", () => {
     const r = (await api.post("/v1/billing/razorpay/subscription/verify", { subscriptionId: "sub_rv", paymentId: "pay_rv", signature: hmacSha256("rzp_secret", "pay_rv|sub_rv") })).body;
     expect(r).toMatchObject({ kind: "subscription", status: "paid", plan: "business" });
     expect(r.subscription).toMatchObject({ plan: "business", interval: "year", status: "active", provider: "razorpay", pendingPlan: null });
-    expect(r.balance.creditsTotal).toBe(before + planById.business.credits * 12);
+    expect(r.balance.creditsTotal).toBe(planById.business.credits * 12);
 
     const hook = { event: "subscription.charged", payload: { subscription: { entity: { id: "sub_rv", notes, current_start: now, current_end: now + 365 * 86400 } }, payment: { entity: { id: "pay_rv" } } } };
     expect((await signed("/v1/hooks/razorpay", hook, rzpSig)).statusCode).toBe(200);
     expect((await api.get("/v1/billing/invoices")).body.data).toHaveLength(1);
-    expect(await credits(api)).toBe(before + planById.business.credits * 12);
+    expect(await credits(api)).toBe(planById.business.credits * 12);
   });
 
   it("reconciles checkouts the browser never reported", async () => {
@@ -194,7 +193,6 @@ describe("payment verification without webhooks", () => {
     expect(order.notes).toEqual({ workspaceId: s.workspaceId, plan: "growth", interval: "month", kind: "plan" });
     expect(order.amount).toBe(c.amount);
     const orderEntity = (id: string) => ({ id, amount: order.amount, currency: "INR", status: "attempted", notes: order.notes, created_at: Math.floor(Date.now() / 1000) });
-    const before = await credits(api);
 
     const signature = hmacSha256("rzp_secret", "order_pl1|pay_pl1");
     expect((await api.post("/v1/billing/razorpay/plan/verify", { orderId: "order_pl1", paymentId: "pay_pl1", signature: "forged" })).status).toBe(400);
@@ -211,7 +209,7 @@ describe("payment verification without webhooks", () => {
     expect(captured).toBe(true);
     expect(r).toMatchObject({ kind: "subscription", status: "paid", plan: "growth" });
     expect(r.subscription).toMatchObject({ plan: "growth", interval: "month", status: "active", provider: "razorpay", prepaid: true, pendingPlan: null });
-    expect(r.balance.creditsTotal).toBe(before + planById.growth.credits);
+    expect(r.balance.creditsTotal).toBe(planById.growth.credits);
     const end1 = new Date(r.subscription.currentPeriodEnd).getTime();
     expect(end1 - Date.now()).toBeGreaterThan(27 * 86400_000);
 
@@ -219,7 +217,7 @@ describe("payment verification without webhooks", () => {
     rzp().intercept({ path: "/v1/orders/order_pl1", method: "GET" }).reply(200, orderEntity("order_pl1"), json);
     rzp().intercept({ path: "/v1/payments/pay_pl1", method: "GET" }).reply(200, { id: "pay_pl1", order_id: "order_pl1", status: "captured", amount: order.amount, currency: "INR" }, json);
     expect((await api.post("/v1/billing/razorpay/plan/verify", { orderId: "order_pl1", paymentId: "pay_pl1", signature })).body.status).toBe("paid");
-    expect(await credits(api)).toBe(before + planById.growth.credits);
+    expect(await credits(api)).toBe(planById.growth.credits);
     expect((await api.get("/v1/billing/invoices")).body.data).toHaveLength(1);
 
     // Renewing early (tab closed before the handler ran): the reconciliation pass finds the payment,
@@ -233,7 +231,8 @@ describe("payment verification without webhooks", () => {
     expect(new Date(sub.currentPeriodEnd).getTime() - end1).toBeGreaterThan(27 * 86400_000);
     expect(sub).toMatchObject({ plan: "growth", status: "active", prepaid: true, pendingPlan: null });
     expect((await api.get("/v1/billing/invoices")).body.data).toHaveLength(2);
-    expect(await credits(api)).toBe(before + 2 * planById.growth.credits);
+    // Renewed early: this month's credits stay and next month's are added.
+    expect(await credits(api)).toBe(2 * planById.growth.credits);
 
     // Not renewed: past due after the period, Starter after the 7-day grace.
     await db.update(subscriptions).set({ currentPeriodEnd: new Date(Date.now() - 60_000) }).where(eq(subscriptions.workspaceId, s.workspaceId));

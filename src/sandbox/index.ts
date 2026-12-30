@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, chown, cp, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config, sandboxProvider } from "../config.js";
@@ -106,25 +106,113 @@ function dockerLaunch(language: SandboxLanguage): Launch {
   };
 }
 
-let unshareOk: boolean | null = null;
-function canUnshare() {
-  unshareOk ??= spawnSync("unshare", ["--user", "--map-root-user", "--net", "true"], { stdio: "ignore" }).status === 0;
-  return unshareOk;
+// ─── The "process" provider: the interpreter in this container ───────────────────
+
+export interface ProcessIsolation {
+  /** Running as root with setpriv: each run gets its own throwaway user id. */
+  separateUsers: boolean;
+  /** Network namespaces work: runs have no network at all. */
+  noNetwork: boolean;
+  /** prlimit is available: CPU, memory, file-size, open-file and process limits. */
+  limits: boolean;
+}
+
+let isolation: ProcessIsolation | null = null;
+/** What this host lets the "process" provider do (checked once). */
+export function processIsolation(): ProcessIsolation {
+  if (isolation) return isolation;
+  const has = (cmd: string) => spawnSync("sh", ["-c", `command -v ${cmd}`], { stdio: "ignore" }).status === 0;
+  const root = process.getuid?.() === 0;
+  isolation = {
+    separateUsers: root && has("setpriv"),
+    noNetwork: has("unshare") && spawnSync("unshare", root ? ["--net", "true"] : ["--user", "--map-root-user", "--net", "true"], { stdio: "ignore" }).status === 0,
+    limits: has("prlimit"),
+  };
+  return isolation;
+}
+
+/**
+ * Without its own user id, code could read this server's memory and settings (/proc), which hold
+ * the database URL and every key. Production only runs code with all three protections.
+ */
+function assertIsolated() {
+  const iso = processIsolation();
+  if (config.NODE_ENV !== "production" || (iso.separateUsers && iso.noNetwork && iso.limits)) return;
+  const missing = [!iso.separateUsers && "a separate user per run (the server must run as root with setpriv)", !iso.noNetwork && "no network (unshare --net)", !iso.limits && "resource limits (prlimit)"].filter(Boolean);
+  throw new SandboxUnavailableError(`Code steps are off: this host can't give them ${missing.join(", ")}. Use SANDBOX_PROVIDER=docker or disabled.`);
+}
+
+/** One throwaway user id per concurrent run; the concurrency gate keeps one free for each run. */
+const RUN_UID_BASE = 20001;
+let freeUids: number[] | null = null;
+const takeUid = () => (freeUids ??= Array.from({ length: config.SANDBOX_MAX_CONCURRENCY }, (_, i) => RUN_UID_BASE + i)).shift() ?? RUN_UID_BASE + config.SANDBOX_MAX_CONCURRENCY;
+const releaseUid = (uid: number) => {
+  if (uid < RUN_UID_BASE + config.SANDBOX_MAX_CONCURRENCY) freeUids?.push(uid);
+};
+/** Matplotlib's font cache, built into the API image; each run gets a copy so its first chart is fast. */
+const MPL_CACHE = "/usr/local/share/mpl";
+
+async function chownTree(dir: string, uid: number) {
+  await chown(dir, uid, uid);
+  for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) await chownTree(p, uid);
+    else await chown(p, uid, uid).catch(() => {});
+  }
 }
 
 async function processLaunch(language: SandboxLanguage): Promise<Launch> {
-  const work = await mkdtemp(join(tmpdir(), "anvita-sbx-"));
-  const cmd = interpreter(language, "python3");
-  // Separate user + network namespace (no network at all) when the kernel allows it, plus rlimits.
-  const limits = ["prlimit", `--cpu=${Math.ceil(config.SANDBOX_TIMEOUT_MS / 1000) + 5}`, `--fsize=${512 * 1024 * 1024}`, "--nofile=256", ...(language === "python" ? [`--as=${config.SANDBOX_MEMORY_MB * 2 * 1024 * 1024}`] : []), "--"];
-  const wrapped = [...(canUnshare() ? ["unshare", "--user", "--map-root-user", "--net", "--"] : []), ...limits, ...cmd];
+  assertIsolated();
+  const iso = processIsolation();
+  const root = process.getuid?.() === 0;
+  const uid = iso.separateUsers ? takeUid() : null;
+  let work: string;
+  try {
+    work = await mkdtemp(join(tmpdir(), "anvita-sbx-"));
+    await cp(MPL_CACHE, join(work, ".mpl"), { recursive: true }).catch(() => {});
+    if (uid !== null) await chownTree(work, uid);
+    await chmod(work, 0o700);
+  } catch (e) {
+    if (uid !== null) releaseUid(uid);
+    throw e;
+  }
+
+  const network = iso.noNetwork ? (root ? ["unshare", "--net", "--"] : ["unshare", "--user", "--map-root-user", "--net", "--"]) : [];
+  const user = uid !== null ? ["setpriv", `--reuid=${uid}`, `--regid=${uid}`, "--clear-groups", "--no-new-privs", "--"] : [];
+  const limits = iso.limits
+    ? ["prlimit", `--cpu=${Math.ceil(config.SANDBOX_TIMEOUT_MS / 1000) + 5}`, `--fsize=${512 * 1024 * 1024}`, "--nofile=256", ...(uid !== null ? ["--nproc=128"] : []), ...(language === "python" ? [`--as=${config.SANDBOX_MEMORY_MB * 2 * 1024 * 1024}`] : []), "--"]
+    : [];
+  const wrapped = [...network, ...user, ...limits, ...interpreter(language, "python3")];
+  const killUser = () => {
+    if (uid !== null) spawnSync("pkill", ["-KILL", "-u", String(uid)], { stdio: "ignore" });
+  };
   return {
     cmd: wrapped[0],
     args: wrapped.slice(1),
     cwd: work,
-    env: { PATH: process.env.PATH, HOME: work, LANG: "C.UTF-8", ANVITA_WORK: work, MPLBACKEND: "Agg", MPLCONFIGDIR: work, PYTHONDONTWRITEBYTECODE: "1" },
-    cleanup: () => rm(work, { recursive: true, force: true }),
+    env: { PATH: process.env.PATH, HOME: work, TMPDIR: work, LANG: "C.UTF-8", ANVITA_WORK: work, MPLBACKEND: "Agg", MPLCONFIGDIR: join(work, ".mpl"), PYTHONDONTWRITEBYTECODE: "1" },
+    kill: killUser,
+    cleanup: async () => {
+      if (uid !== null) {
+        // Anything the run left behind: processes outside its group, files in shared temp folders.
+        killUser();
+        spawnSync("find", ["/tmp", "/var/tmp", "/dev/shm", "-xdev", "-user", String(uid), "-delete"], { stdio: "ignore" });
+      }
+      await rm(work, { recursive: true, force: true });
+      if (uid !== null) releaseUid(uid);
+    },
   };
+}
+
+/** What `execute` needs from a running interpreter. */
+interface SandboxChild {
+  stdin: { write(s: string): unknown; destroyed: boolean; on(ev: "error", fn: () => void): unknown };
+  stdout: NodeJS.ReadableStream & { setEncoding(e: BufferEncoding): unknown };
+  stderr: NodeJS.ReadableStream & { setEncoding(e: BufferEncoding): unknown };
+  exitCode: number | null;
+  kill(signal?: NodeJS.Signals): unknown;
+  on(ev: "error", fn: (e: Error) => void): unknown;
+  on(ev: "close", fn: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
 }
 
 // ─── Run ───────────────────────────────────────────────────────────────────────
@@ -140,7 +228,7 @@ export async function runInSandbox(req: SandboxRequest): Promise<SandboxResult> 
 }
 
 async function execute(req: SandboxRequest, provider: "docker" | "process"): Promise<SandboxResult> {
-  const launch = provider === "docker" ? dockerLaunch(req.language) : await processLaunch(req.language);
+  const launch: Launch = provider === "docker" ? dockerLaunch(req.language) : await processLaunch(req.language);
   const started = Date.now();
   const timeoutMs = Math.min(req.timeoutMs ?? config.SANDBOX_TIMEOUT_MS, config.SANDBOX_TIMEOUT_MS);
   let logs = "";
@@ -149,7 +237,7 @@ async function execute(req: SandboxRequest, provider: "docker" | "process"): Pro
 
   try {
     return await new Promise<SandboxResult>((resolve) => {
-      const child = spawn(launch.cmd, launch.args, { cwd: launch.cwd, env: launch.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(launch.cmd, launch.args, { cwd: launch.cwd, env: launch.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] }) as unknown as SandboxChild;
       let settled = false;
       let pending = "";
       const finish = (r: Omit<SandboxResult, "logs" | "durationMs" | "toolCalls" | "provider">) => {
@@ -169,7 +257,13 @@ async function execute(req: SandboxRequest, provider: "docker" | "process"): Pro
         if (!child.stdin.destroyed) child.stdin.write(`${JSON.stringify(msg)}\n`);
       };
 
-      child.on("error", (e) => fail(provider === "docker" ? `Couldn't start the sandbox container: ${e.message}. Is Docker available and ${config.SANDBOX_IMAGE} pulled?` : `Couldn't start the interpreter: ${e.message}`));
+      child.on("error", (e) =>
+        fail(
+          provider === "docker"
+            ? `Couldn't start the sandbox container: ${e.message}. Is Docker available and ${config.SANDBOX_IMAGE} pulled?`
+            : `Couldn't start the interpreter: ${e.message}`,
+        ),
+      );
       child.stdin.on("error", () => {});
       child.stderr.setEncoding("utf8");
       child.stderr.on("data", (d: string) => {

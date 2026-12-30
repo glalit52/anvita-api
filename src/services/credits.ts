@@ -1,4 +1,4 @@
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { db, withoutTenant, type Tx } from "../db/client.js";
 import { creditLedger } from "../db/schema.js";
 import { config } from "../config.js";
@@ -6,21 +6,55 @@ import { AppError, paymentRequired } from "../lib/errors.js";
 
 export interface Balance { creditsTotal: number; creditsUsed: number; remaining: number }
 
+/**
+ * Credits come in two kinds. Plan credits (a plan's or trial's grant) last until the period ends;
+ * top-ups and adjustments never expire. Plan credits are spent first, so when a new period starts
+ * only what's left of the last plan grant expires (`expirePlanCredits`). Balances are ledger sums.
+ *
+ * `remaining` is what can be spent now; `creditsUsed` is spending this cycle (since the latest
+ * plan grant); `creditsTotal` is what this cycle had: remaining + used.
+ */
 export async function getBalance(workspaceId: string, tx: Tx = db): Promise<Balance> {
   const [row] = await tx
     .select({
-      granted: sql<number>`coalesce(sum(case when ${creditLedger.delta} > 0 then ${creditLedger.delta} else 0 end), 0)::int`,
-      used: sql<number>`coalesce(-sum(case when ${creditLedger.delta} < 0 then ${creditLedger.delta} else 0 end), 0)::int`,
+      remaining: sql<number>`coalesce(sum(${creditLedger.delta}), 0)::int`,
+      used: sql<number>`coalesce(-sum(${creditLedger.delta}) filter (where ${creditLedger.reason} in ('usage', 'refund') and ${creditLedger.createdAt} >= coalesce((select max(l2.created_at) from credit_ledger l2 where l2.workspace_id = ${workspaceId} and l2.reason = 'plan_grant'), 'epoch'::timestamptz)), 0)::int`,
     })
     .from(creditLedger)
     .where(eq(creditLedger.workspaceId, workspaceId));
-  const creditsTotal = Number(row?.granted ?? 0);
-  const creditsUsed = Number(row?.used ?? 0);
-  return { creditsTotal, creditsUsed, remaining: creditsTotal - creditsUsed };
+  const remaining = Number(row?.remaining ?? 0);
+  const creditsUsed = Math.max(0, Number(row?.used ?? 0));
+  return { creditsTotal: remaining + creditsUsed, creditsUsed, remaining };
 }
 
 export async function grant(workspaceId: string, credits: number, reason: "plan_grant" | "topup" | "adjustment" | "refund", meta?: Record<string, unknown>, tx: Tx = db) {
   await tx.insert(creditLedger).values({ workspaceId, delta: Math.round(credits), reason, meta: meta ?? null });
+}
+
+/**
+ * End the current plan period's credits: whatever is left of the latest plan grant (trial or plan)
+ * expires; top-ups and adjustments stay. Call just before granting the next period's credits.
+ * Returns how many credits expired.
+ */
+export async function expirePlanCredits(workspaceId: string, why: string, tx: Tx = db): Promise<number> {
+  const [last] = await tx
+    .select({ delta: creditLedger.delta, at: creditLedger.createdAt, meta: creditLedger.meta })
+    .from(creditLedger)
+    .where(and(eq(creditLedger.workspaceId, workspaceId), eq(creditLedger.reason, "plan_grant")))
+    .orderBy(desc(creditLedger.createdAt), desc(creditLedger.id))
+    .limit(1);
+  if (!last || last.delta <= 0) return 0;
+  const [row] = await tx
+    .select({
+      spent: sql<number>`coalesce(-sum(${creditLedger.delta}) filter (where ${creditLedger.reason} in ('usage', 'refund') and ${creditLedger.createdAt} >= ${last.at}), 0)::int`,
+      remaining: sql<number>`coalesce(sum(${creditLedger.delta}), 0)::int`,
+    })
+    .from(creditLedger)
+    .where(eq(creditLedger.workspaceId, workspaceId));
+  const unused = Math.min(Number(row?.remaining ?? 0), last.delta - Math.max(0, Number(row?.spent ?? 0)));
+  if (unused <= 0) return 0;
+  await tx.insert(creditLedger).values({ workspaceId, delta: -unused, reason: "expiry", meta: { why, plan: (last.meta as { plan?: string } | null)?.plan ?? null } });
+  return unused;
 }
 
 /** Record usage. Usage is always recorded (work already happened); quota is enforced before work starts. */
