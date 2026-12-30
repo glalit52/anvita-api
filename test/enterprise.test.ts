@@ -62,6 +62,8 @@ describe("SAML single sign-on", () => {
     const cfg = await api.put("/v1/workspace/sso", { enabled: true, entryPoint: "https://idp.kesar.example/sso", idpIssuer: ISSUER, idpCert: idp.cert, domains: ["kesar.example"], defaultRole: "builder" });
     expect(cfg.status, JSON.stringify(cfg.body)).toBe(200);
     expect(cfg.body).toMatchObject({ enabled: true, hasCertificate: true, sp: { acsUrl: `${PUBLIC}/v1/auth/saml/${ws}/acs` } });
+    // The record to add shows as soon as the domain is saved.
+    expect(cfg.body.domainStatus[0].record).toMatchObject({ host: "_medha-verification", value: expect.stringMatching(/^medha-verification=/) });
 
     // Not routed or enforceable until the domain is proven in DNS.
     const discover = async () => (await ctx.app.inject({ method: "GET", url: "/v1/auth/sso/discover?email=ana@kesar.example" })).json();
@@ -69,9 +71,13 @@ describe("SAML single sign-on", () => {
     expect((await api.put("/v1/workspace/sso", { enforced: true })).status).toBe(400);
     const record = (await api.get("/v1/workspace/sso")).body.domainStatus[0];
     expect(record).toMatchObject({ domain: "kesar.example", verified: false, record: { type: "TXT", name: "_medha-verification.kesar.example", value: expect.stringMatching(/^medha-verification=/) } });
-    expect((await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" })).status).toBe(400);
+    const none = await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" });
+    expect(none.status).toBe(400);
+    expect(none.body.error).toMatchObject({ message: expect.stringContaining("No TXT record at _medha-verification.kesar.example yet"), details: { reason: "not_found" } });
     dns["_medha-verification.kesar.example"] = ["medha-verification=someone-else"];
-    expect((await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" })).status).toBe(400);
+    const wrong = await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.error).toMatchObject({ message: expect.stringContaining("doesn't match this workspace's"), details: { reason: "mismatch" } });
     expect((await api.post("/v1/workspace/sso/domains/verify", { domain: "other.example" })).status).toBe(400);
     dns["_medha-verification.kesar.example"] = ["v=spf1 -all", record.record.value];
     const verified = await api.post("/v1/workspace/sso/domains/verify", { domain: "kesar.example" });
