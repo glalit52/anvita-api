@@ -120,8 +120,12 @@ export const ssoConfigs = pgTable("sso_configs", {
   idpIssuer: text("idp_issuer"),
   /** IdP signing certificate(s), PEM. */
   idpCert: text("idp_cert"),
-  /** Email domains routed to this IdP from the login page. */
+  /** Email domains this IdP may sign in. Only verified ones are routed, enforced and trusted. */
   domains: text("domains").array().notNull().default(sql`'{}'::text[]`),
+  /** Domains proven with a DNS TXT record (subset of `domains`). */
+  verifiedDomains: text("verified_domains").array().notNull().default(sql`'{}'::text[]`),
+  /** The value of the `_medha-verification` TXT record that proves a domain. */
+  domainToken: text("domain_token"),
   /** Members with these domains must use SSO (password sign-in refused). */
   enforced: boolean("enforced").notNull().default(false),
   /** Create members on first SSO sign-in (otherwise SCIM or invites only). */

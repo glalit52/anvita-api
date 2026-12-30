@@ -190,6 +190,13 @@
       "when": 1800892800000,
       "tag": "0026_scheduled_plan_change",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1800979200000,
+      "tag": "0027_sso_domain_verification",
+      "breakpoints": true
     }
   ]
 }

@@ -59,11 +59,11 @@ export async function ssoConfigFor(workspaceId: string): Promise<SsoConfig | nul
   return c ?? null;
 }
 
-/** Workspace whose enabled SAML config claims this email's domain. */
+/** Workspace whose enabled SAML config has verified this email's domain (DNS TXT). */
 export async function ssoForEmail(email: string): Promise<SsoConfig | null> {
   const domain = email.split("@")[1]?.toLowerCase();
   if (!domain) return null;
-  const [c] = await db.select().from(ssoConfigs).where(and(eq(ssoConfigs.enabled, true), arrayContains(ssoConfigs.domains, [domain])));
+  const [c] = await db.select().from(ssoConfigs).where(and(eq(ssoConfigs.enabled, true), arrayContains(ssoConfigs.verifiedDomains, [domain])));
   return c ?? null;
 }
 
