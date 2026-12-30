@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { config, modelProvider } from "../config.js";
 import { toolByName, type TOOLS } from "./tools/index.js";
 import { modelSettings, routeTier } from "../services/model-settings.js";
+import type { ResponseUsage } from "../services/credits.js";
 
 /**
  * Model Router (architecture §4.4). All LLM calls go through `callModel`, which picks the
@@ -18,7 +19,8 @@ export interface ModelTurn {
   byoKey?: boolean;
   content: ContentBlock[];
   stopReason: string | null;
-  usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
+  /** Everything the API reported, including per-attempt `iterations` and web searches, so charges cover all of it. */
+  usage: ResponseUsage & { input_tokens: number; output_tokens: number };
 }
 
 export interface ModelCall {

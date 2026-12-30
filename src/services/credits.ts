@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import { db, withoutTenant, type Tx } from "../db/client.js";
 import { creditLedger } from "../db/schema.js";
+import { config } from "../config.js";
 import { AppError, paymentRequired } from "../lib/errors.js";
 
 export interface Balance { creditsTotal: number; creditsUsed: number; remaining: number }
@@ -44,18 +45,100 @@ export async function usageByDay(workspaceId: string, days = 30) {
     .orderBy(sql`1`);
 }
 
-/** Credits per 1M tokens (1 credit = $0.001). Unknown models fall back to the act tier price. */
-const MODEL_PRICES: Record<string, { in: number; out: number }> = {
-  "claude-opus-5-5": { in: 4000, out: 20000 },
-  "claude-sonnet-5-5": { in: 2000, out: 10000 },
-  "claude-haiku-5-5": { in: 100, out: 500 },
-  scripted: { in: 2000, out: 10000 },
+/**
+ * Anthropic list prices in USD per 1M tokens (platform.claude.com/docs/en/about-claude/pricing,
+ * checked 30 Dec 2026). `write` is a 5-minute cache write; a 1-hour write costs 2× input.
+ * `long` is Haiku 5.5's price for prompts over 100,000 tokens.
+ */
+type Price = { in: number; out: number; write: number; read: number; long?: Omit<Price, "long"> };
+const OPUS_5_5: Price = { in: 4, out: 20, write: 5, read: 0.2 };
+const OPUS_5: Price = { in: 5, out: 25, write: 6.25, read: 0.5 };
+const SONNET_5_5: Price = { in: 2, out: 10, write: 2.5, read: 0.1 };
+const FABLE_5_2: Price = { in: 8, out: 40, write: 10, read: 0.2 };
+const FABLE_5_1: Price = { in: 10, out: 50, write: 12.5, read: 0.25 };
+const FABLE_5: Price = { in: 10, out: 50, write: 12.5, read: 1 };
+const PRICES: Record<string, Price> = {
+  "claude-fable-5-2": FABLE_5_2,
+  "claude-mythos-5-2": FABLE_5_2,
+  "claude-fable-5-1": FABLE_5_1,
+  "claude-mythos-5-1": FABLE_5_1,
+  "claude-fable-5": FABLE_5,
+  "claude-mythos-5": FABLE_5,
+  "claude-opus-5-6": OPUS_5_5,
+  "claude-opus-5-5": OPUS_5_5,
+  "claude-opus-5": OPUS_5,
+  "claude-opus-4-8": OPUS_5,
+  "claude-opus-4-7": OPUS_5,
+  "claude-opus-4-6": OPUS_5,
+  "claude-opus-4-5": OPUS_5,
+  "claude-sonnet-5-6": SONNET_5_5,
+  "claude-sonnet-5-5": SONNET_5_5,
+  "claude-sonnet-5": { in: 2, out: 10, write: 2.5, read: 0.2 },
+  "claude-sonnet-4-6": { in: 3, out: 15, write: 3.75, read: 0.3 },
+  "claude-haiku-5-5": { in: 0.1, out: 0.5, write: 0.125, read: 0.01, long: { in: 0.5, out: 2.5, write: 0.625, read: 0.05 } },
+  "claude-haiku-4-5": { in: 1, out: 5, write: 1.25, read: 0.1 },
+  // The offline model costs nothing, but is charged like the act tier so tests and demos match production.
+  scripted: SONNET_5_5,
 };
+/** A model this table doesn't know yet is charged at the highest current list price, never below cost. */
+const UNKNOWN: Price = FABLE_5_1;
+/** Web search: $10 per 1,000 searches. */
+const WEB_SEARCH_USD = 0.01;
 
-export function tokenCredits(model: string, usage: { input_tokens?: number | null; output_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null }) {
-  const p = MODEL_PRICES[model] ?? MODEL_PRICES["claude-sonnet-5-5"];
-  const input = (usage.input_tokens ?? 0) + 1.25 * (usage.cache_creation_input_tokens ?? 0) + 0.1 * (usage.cache_read_input_tokens ?? 0);
-  return Math.max(1, Math.ceil((input * p.in + (usage.output_tokens ?? 0) * p.out) / 1_000_000));
+function priceFor(model: string | null | undefined): Price {
+  if (!model) return UNKNOWN;
+  if (PRICES[model]) return PRICES[model];
+  // Dated or regional ids ("claude-opus-5-5-20261101", "us.anthropic.claude-…"): longest known id inside it.
+  const key = Object.keys(PRICES).filter((k) => model.includes(k)).sort((a, b) => b.length - a.length)[0];
+  return key ? PRICES[key] : UNKNOWN;
+}
+
+/** The token counts of one model attempt, as the Messages API reports them. */
+export interface TokenUsage {
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  cache_creation?: { ephemeral_5m_input_tokens?: number | null; ephemeral_1h_input_tokens?: number | null } | null;
+}
+
+/** A whole response's usage: per-attempt `iterations` (refusal fallbacks, tool loops), web searches, speed, region. */
+export interface ResponseUsage extends TokenUsage {
+  iterations?: (TokenUsage & { model?: string | null; type?: string })[] | null;
+  server_tool_use?: { web_search_requests?: number | null } | null;
+  speed?: string | null;
+  inference_geo?: string | null;
+}
+
+function attemptUsd(model: string | null | undefined, u: TokenUsage): number {
+  const base = priceFor(model);
+  const write1h = u.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+  const write = u.cache_creation_input_tokens ?? 0;
+  const write5m = Math.max(0, write - write1h);
+  const read = u.cache_read_input_tokens ?? 0;
+  const input = u.input_tokens ?? 0;
+  // Haiku 5.5 prices the whole request higher once its prompt (cached parts included) passes 100,000 tokens.
+  const p = base.long && input + write + read > 100_000 ? base.long : base;
+  return (input * p.in + write5m * p.write + write1h * p.in * 2 + read * p.read + (u.output_tokens ?? 0) * p.out) / 1_000_000;
+}
+
+/** What one model response cost Medha, in USD at Anthropic list prices. */
+export function responseCostUsd(model: string, usage: ResponseUsage): number {
+  // `iterations` is the per-attempt source of truth: a refused attempt and the fallback model that
+  // answered are billed separately (top-level usage covers only the attempt that produced the reply).
+  const attempts = usage.iterations?.length ? usage.iterations : [usage];
+  let usd = attempts.reduce((sum, a) => sum + attemptUsd("model" in a && a.model ? a.model : model, a), 0);
+  if (usage.speed === "fast") usd *= 2;
+  if (usage.inference_geo === "us") usd *= 1.1;
+  return usd + (usage.server_tool_use?.web_search_requests ?? 0) * WEB_SEARCH_USD;
+}
+
+/**
+ * Credits for one model response: its cost at Anthropic list prices (1 credit = $0.001) times
+ * CREDIT_MARKUP, rounded up, at least 1. The markup keeps every plan's credits above what they cost.
+ */
+export function tokenCredits(model: string, usage: ResponseUsage) {
+  return Math.max(1, Math.ceil(responseCostUsd(model, usage) * 1000 * config.CREDIT_MARKUP - 1e-9));
 }
 
 const THRESHOLDS = [0.5, 0.8, 1];

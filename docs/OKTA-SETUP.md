@@ -331,7 +331,7 @@ deactivated.
 | *The IdP certificate isn't a valid X.509 certificate* | Paste the whole certificate, including the `BEGIN` and `END` lines, or use **Read**. |
 | *The IdP certificate expired on …* | Generate a new certificate in Okta (section 1.8). |
 | *… is a public email domain and can't be routed to your IdP* | Remove `gmail.com`, `outlook.com` and the like. |
-| *One of these domains is already verified by another workspace* | Another Medha workspace proved that domain. Add your TXT record (section 1.5), then list the domain and click **Verify**: it moves to your workspace. |
+| Badge **Not verified**, with "Another Medha workspace has verified this domain" | Another workspace proved that domain earlier, so its people still sign in there. Add your TXT record (section 1.5) and click **Verify**: the domain moves to your workspace and the other one loses it. |
 | *No matching TXT record yet* | The record isn't visible yet, or its name or value differs. Check both against Medha's copy buttons, wait a few minutes and click **Verify** again. |
 | *Add … to the email domains and save first* | Type the domain under **Email domains** and click **Save** before verifying. |
 | *Requiring SSO needs SSO turned on and at least one verified domain* | Turn SAML on and verify a domain (section 1.5) before **Require SSO**. |

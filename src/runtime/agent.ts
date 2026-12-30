@@ -175,6 +175,26 @@ function stringifyResult(output: unknown): string {
   return s.length > RESULT_LIMIT ? `${s.slice(0, RESULT_LIMIT)}… [truncated]` : s;
 }
 
+/**
+ * What a run will likely cost, from what its own model turns cost so far (same model, same prompt
+ * and tools): each plan step usually takes one more model turn plus a tool call, and writing the
+ * answer takes one more turn. Later turns carry the tool results, so they're weighted up a little.
+ */
+async function estimateRunCredits(runId: string, turnsSoFar: number, steps: number): Promise<number> {
+  const [r] = await db.select({ used: runs.creditsUsed }).from(runs).where(eq(runs.id, runId));
+  const soFar = r?.used ?? 0;
+  const perTurn = turnsSoFar > 0 && soFar > 0 ? soFar / turnsSoFar : 10;
+  return Math.max(1, Math.round(soFar + perTurn * 1.25 * (steps + 1) + steps));
+}
+
+/** Keep the plan card's "used" figure current while the run works. */
+async function refreshActual(runId: string, w: MessageWriter) {
+  const plan = w.find("plan");
+  if (!plan) return;
+  const [r] = await db.select({ used: runs.creditsUsed }).from(runs).where(eq(runs.id, runId));
+  if (r) plan.actual = r.used;
+}
+
 // ─── Tool processing ───────────────────────────────────────────────────────────
 
 type Outcome = { kind: "result"; result: ToolResultParam } | { kind: "paused"; status: "waiting_auth" | "waiting_approval" };
@@ -186,7 +206,7 @@ async function processToolUse(run: Run, state: AgentState, w: MessageWriter, tu:
 
   if (tool.kind === "plan") {
     const steps = (Array.isArray(tu.input.steps) ? tu.input.steps : []).map(String).slice(0, 8);
-    const estimate = 30 + steps.length * 45;
+    const estimate = await estimateRunCredits(run.id, state.turns, steps.length);
     if (!w.find("plan")) w.blocks.unshift({ type: "plan", steps, estimate });
     await db.update(runs).set({ estimateCredits: estimate }).where(eq(runs.id, run.id));
     await w.flush(true);
@@ -245,6 +265,7 @@ async function processToolUse(run: Run, state: AgentState, w: MessageWriter, tu:
   try {
     const res = await executeTool(run, tool, input, ctx, state.toolSteps + 1);
     w.patchStep(tu.id, { status: "done", durationMs: res.durationMs, credits: res.credits, detail: res.summary });
+    await refreshActual(run.id, w);
     for (const id of [...(res.artifactId ? [res.artifactId] : []), ...(res.artifactIds ?? [])]) {
       const [art] = await db.select().from(artifacts).where(eq(artifacts.id, id));
       if (art) w.push({ type: "artifact", artifact: artifactCard(art) });
@@ -275,9 +296,6 @@ export async function queueChannelDelivery(run: Run) {
 async function finish(run: Run, state: AgentState, w: MessageWriter, status: "succeeded" | "failed" | "cancelled", error?: string) {
   if (status === "succeeded") {
     if (state.sources.length && !w.find("sources")) w.push({ type: "sources", sources: state.sources.slice(0, 8) });
-    const fresh = (await db.select().from(runs).where(eq(runs.id, run.id)))[0] ?? run;
-    const plan = w.find("plan");
-    if (plan) plan.actual = fresh.creditsUsed;
     const firstText = (state.transcript.find((m) => m.role === "user" && typeof m.content !== "string") as { content: { type: string; text?: string }[] } | undefined)?.content.find((b) => b.type === "text")?.text ?? "";
     if (run.kind === "agent" && run.threadId && (state.toolSteps >= 2 || /weekly|every|daily|monthly|each (week|month|day)|recurring/i.test(firstText)) && !w.find("harden")) {
       w.push({ type: "harden", workerName: firstText.length > 42 ? `${firstText.slice(0, 40).trim()}…` : firstText || "New AI Worker", status: "offered" });
@@ -285,6 +303,7 @@ async function finish(run: Run, state: AgentState, w: MessageWriter, status: "su
   } else if (status === "failed") {
     w.push({ type: "text", text: `⚠️ I couldn't finish this run: ${error ?? "unknown error"}` });
   }
+  await refreshActual(run.id, w);
   await w.flush(true, false);
   w.dispose();
   const r = await setRun(run.id, { status, error: error ?? null, endedAt: new Date(), state: { ...state, blocks: run.assistantMessageId ? undefined : w.blocks } as unknown as Record<string, unknown> });
@@ -393,6 +412,7 @@ export async function runAgentLoop(run: Run, state: AgentState, w: MessageWriter
     const credits = turn.byoKey ? 0 : tokenCredits(turn.model, turn.usage);
     await charge(run.workspaceId, credits, { type: "run", id: run.id }, { model: turn.model, usage: turn.usage });
     await db.update(runs).set({ creditsUsed: sql`${runs.creditsUsed} + ${credits}` }).where(eq(runs.id, run.id));
+    await refreshActual(run.id, w);
     await recordStep(run, 1000 + state.turns, { kind: "llm", name: "model.turn", label: `Model turn ${state.turns}`, status: "done", model: turn.model, tokens: turn.usage, credits, startedAt: started });
 
     // Server-side web search shows up as a step too.

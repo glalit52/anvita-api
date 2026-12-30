@@ -4,9 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SignedXml } from "xml-crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
-import { db } from "../src/db/client.js";
-import { ssoConfigs } from "../src/db/schema.js";
 import { dnsTxt } from "../src/lib/dns-txt.js";
 import { client, setup, signup, type Ctx } from "./helpers.js";
 
@@ -179,9 +176,14 @@ describe("SAML domain verification", () => {
     dns["_medha-verification.victim.example"] = [value];
     expect((await owner.post("/v1/workspace/sso/domains/verify", { domain: "victim.example" })).status).toBe(200);
     expect((await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/discover?email=${victim.email}` })).json()).toMatchObject({ method: "saml", loginUrl: `${PUBLIC}/v1/auth/saml/${victim.workspaceId}/login` });
-    // Now verified elsewhere, the attacker can't verify it (DNS holds the owner's value) or keep listing it.
+    // Now verified elsewhere: the attacker can keep it listed, but can't verify it (DNS holds the owner's value),
+    // sees that another workspace holds it, and sign-ins still go to the owner.
     expect((await bad.post("/v1/workspace/sso/domains/verify", { domain: "victim.example" })).status).toBe(400);
-    expect((await bad.put("/v1/workspace/sso", { domains: ["victim.example"] })).status).toBe(409);
+    expect((await bad.put("/v1/workspace/sso", { domains: ["victim.example"] })).status).toBe(200);
+    expect((await bad.get("/v1/workspace/sso")).body.domainStatus[0]).toMatchObject({ domain: "victim.example", verified: false, verifiedElsewhere: true });
+    expect((await ctx.app.inject({ method: "GET", url: `/v1/auth/sso/discover?email=${victim.email}` })).json()).toMatchObject({ loginUrl: `${PUBLIC}/v1/auth/saml/${victim.workspaceId}/login` });
+    // Requiring SSO needs a domain verified here.
+    expect((await bad.put("/v1/workspace/sso", { enforced: true })).status).toBe(400);
   });
 
   it("the domain moves to the workspace that proves it now", async () => {
@@ -193,9 +195,9 @@ describe("SAML domain verification", () => {
     dns["_medha-verification.moving.example"] = [(await apiA.get("/v1/workspace/sso")).body.domainStatus[0].record.value];
     await apiA.post("/v1/workspace/sso/domains/verify", { domain: "moving.example" });
     await apiA.put("/v1/workspace/sso", { enforced: true });
-    // B can't list it while A holds it; once DNS shows B's value (B's admins control DNS now), B can claim it.
-    expect((await configure(apiB, "moving.example")).status).toBe(409);
-    await db.update(ssoConfigs).set({ domains: ["moving.example"] }).where(eq(ssoConfigs.workspaceId, b.workspaceId));
+    // B can list it while A holds it (listing claims nothing); once DNS shows B's value (B's admins control DNS now), B takes it.
+    expect((await configure(apiB, "moving.example")).status).toBe(200);
+    expect((await apiB.get("/v1/workspace/sso")).body.domainStatus[0]).toMatchObject({ verified: false, verifiedElsewhere: true });
     dns["moving.example"] = [(await apiB.get("/v1/workspace/sso")).body.domainStatus[0].record.value];
     expect((await apiB.post("/v1/workspace/sso/domains/verify", { domain: "moving.example" })).status).toBe(200);
     expect((await apiA.get("/v1/workspace/sso")).body).toMatchObject({ verifiedDomains: [], enforced: false });
