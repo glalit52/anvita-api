@@ -36,6 +36,8 @@ async function domainToken(workspaceId: string) {
 
 async function serializeSso(c: SsoConfig | null, workspaceId: string) {
   const verified = new Set(c?.verifiedDomains ?? []);
+  // Every listed domain shows its TXT record straight away, so the token exists once a domain does.
+  const token = c?.domainToken ?? (c?.domains.length ? await domainToken(workspaceId) : null);
   // Listed but not yet proven here: say whether another workspace currently holds it (outside the tenant scope).
   const pending = (c?.domains ?? []).filter((d) => !verified.has(d));
   const elsewhere = new Set(
@@ -44,7 +46,7 @@ async function serializeSso(c: SsoConfig | null, workspaceId: string) {
       : [],
   );
   return {
-    domainStatus: (c?.domains ?? []).map((d) => ({ domain: d, verified: verified.has(d), verifiedElsewhere: !verified.has(d) && elsewhere.has(d), record: { type: "TXT", name: `${TXT_HOST}.${d}`, value: c?.domainToken ? txtValue(c.domainToken) : null } })),
+    domainStatus: (c?.domains ?? []).map((d) => ({ domain: d, verified: verified.has(d), verifiedElsewhere: !verified.has(d) && elsewhere.has(d), record: { type: "TXT", name: `${TXT_HOST}.${d}`, host: TXT_HOST, value: token ? txtValue(token) : null } })),
     verifiedDomains: c?.verifiedDomains ?? [],
     enabled: c?.enabled ?? false,
     entryPoint: c?.entryPoint ?? null,
@@ -151,9 +153,18 @@ export const enterpriseRoutes: FastifyPluginAsyncZod = async (app) => {
     if (!cfg?.domains.includes(domain)) throw badRequest(`Add ${domain} to the email domains and save first`);
     const expected = txtValue(await domainToken(a.workspaceId));
     if (cfg.verifiedDomains.includes(domain)) return await serializeSso(cfg, a.workspaceId);
-    const found = [...(await dnsTxt.lookup(`${TXT_HOST}.${domain}`)), ...(await dnsTxt.lookup(domain))].map((r) => r.trim());
+    let atHost: string[], atRoot: string[];
+    try {
+      [atHost, atRoot] = await Promise.all([dnsTxt.lookup(`${TXT_HOST}.${domain}`), dnsTxt.lookup(domain)]);
+    } catch (e) {
+      throw badRequest((e as Error).message, { reason: "dns_error", domain });
+    }
+    const found = [...atHost, ...atRoot].map((r) => r.trim().replace(/^"|"$/g, ""));
     if (!found.includes(expected)) {
-      throw badRequest(`No matching TXT record yet. Add a TXT record named ${TXT_HOST}.${domain} with the value ${expected}. DNS changes usually show within minutes, but can take up to 48 hours.`);
+      // Say what DNS answers today, so a typo or a record on the wrong name is easy to spot.
+      const ours = atHost.map((r) => r.trim()).filter((r) => r.startsWith("medha-verification="));
+      const seen = atHost.length ? `Found ${atHost.length} TXT record${atHost.length === 1 ? "" : "s"} at ${TXT_HOST}.${domain}, but ${ours.length ? "its value doesn't match this workspace's" : "none is Medha's"}.` : `No TXT record at ${TXT_HOST}.${domain} yet.`;
+      throw badRequest(`${seen} Add a TXT record named ${TXT_HOST}.${domain} with the value ${expected}. DNS changes usually show within minutes, but can take up to 48 hours.`, { reason: atHost.length ? "mismatch" : "not_found", domain, foundAtHost: atHost.length });
     }
     // DNS proves control today: a workspace that verified the domain earlier loses it (each workspace's value differs).
     // Other workspaces' rows sit behind row-level security, so this step runs outside the request's tenant scope.
